@@ -1,0 +1,95 @@
+name: Retry scheduled CI
+
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+    branches: [master]
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      # No checkout. Treat job logs and annotations only as data.
+      - name: Retry only known infrastructure failures
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          import json
+          import os
+          import re
+          from urllib.request import Request, urlopen
+
+          repo = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"]
+          run = "actions/runs/" + os.environ["RUN_ID"]
+          attempt = int(os.environ["ATTEMPT"])
+          download_error = re.compile(
+              rb"^[0-9T:.-]+Z Failed to download coveralls binary or checksum "
+              rb"\((Windows|Linux)\)\.\r?$", re.MULTILINE
+          )
+
+          def api(path, method="GET"):
+              request = Request(f"{repo}/{path}", method=method)
+              # Job logs redirect to blob storage. Keep the token on GitHub.
+              request.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+              with urlopen(request, timeout=30) as response:
+                  return response.read()
+
+          def classify(job):
+              if job["conclusion"] not in ("failure", "cancelled"):
+                  return None
+              steps = job["steps"]
+              failed = [s["name"] for s in steps if s["conclusion"] == "failure"]
+              if failed:
+                  if failed != ["Upload partial coverage report"]:
+                      return None
+                  # The script printed in the log also contains the error string.
+                  # Match the actual timestamped output, never the script text.
+                  log = api(f"actions/jobs/{job['id']}/logs")
+                  return "Coveralls download" if download_error.search(log) else None
+
+              annotations = json.loads(api(f"check-runs/{job['id']}/annotations"))
+              for annotation in annotations:
+                  message = annotation["message"]
+                  if not steps and message.startswith(
+                      "The job was not acquired by Runner of type hosted"
+                  ):
+                      return "hosted runner unavailable"
+                  if job["conclusion"] == "cancelled" and message.startswith(
+                      "The strategy configuration was canceled because "
+                  ):
+                      return "matrix cancellation"
+              return None
+
+          jobs = json.loads(api(f"{run}/attempts/{attempt}/jobs?per_page=100"))
+          if jobs["total_count"] != len(jobs["jobs"]):
+              raise SystemExit("Cannot classify an incomplete job list")
+          retry = False
+          for job in jobs["jobs"]:
+              if job["conclusion"] in ("success", "skipped"):
+                  continue
+              cause = classify(job)
+              if not cause:
+                  print(f"No retry for {job['name']}")
+                  raise SystemExit(0)
+              print(f"{job['name']} - {cause}")
+              if cause != "matrix cancellation":
+                  retry = True
+
+          # Don't race a manual rerun or act on a stale completion event.
+          if retry:
+              current = json.loads(api(run))
+              if current["run_attempt"] == attempt and current["conclusion"] == "failure":
+                  api(f"{run}/rerun-failed-jobs", method="POST")
