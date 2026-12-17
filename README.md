@@ -525,6 +525,9 @@ uvx url-normalize "example.com"
 
 ## Contributing
 
+See the [contribution guidelines](CONTRIBUTING.md) for project scope, how we
+evaluate edge cases and what to include in a pull request.
+
 After cloning the repository, install the development dependencies and run the checks with [uv](https://docs.astral.sh/uv/):
 
 ```sh
@@ -550,7 +553,13 @@ executed by this check.
 
 Type checking uses ty for the package and the public API consumer examples in `tests/typing`, targeting the minimum Python version from `requires-python` and all platforms. Those examples use `typing.assert_type` to check string, `None`, optional and narrowed inputs through the package exports; they are static checks, separate from pytest. The pre-commit hook uses the version and dependencies in `uv.lock`. To run type checking alone, use `uv run --locked --extra dev ty check`.
 
-Alongside exact-output tests, Hypothesis generates 200 HTTP(S) URL and option combinations per property to check normalization idempotence, humanization round trips, and empty-component policy. Another 200 explicit relative references check stable output, slash options, and the absence of invented schemes or authorities. Generation is deterministic for a given Python version, Hypothesis version, and test definition. Add any minimized failures as explicit regression tests.
+Alongside exact-output tests, Hypothesis generates 200 HTTP(S) URL and option
+combinations per property to check normalization idempotence, humanization
+round trips, and empty-component policy. Another 200 explicit relative
+references check stable output, slash options, and the absence of invented
+schemes or authorities. Generation is deterministic for a given Python version,
+Hypothesis version, and test definition. When fixing a failure, add the
+minimized example as an explicit regression test.
 
 ## Changelog and license
 
