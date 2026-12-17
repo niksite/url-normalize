@@ -128,3 +128,22 @@ def test_deconstruct_url_trims_authority_whitespace_only(
     assert (
         url_normalize(value) == f"https://{normalized}{path_suffix.replace(' ', '%20')}"
     )
+
+
+@pytest.mark.parametrize("whitespace", [" ", "\u00a0", " \t\r\n"])
+@pytest.mark.parametrize(
+    ("authority", "port", "normalized"),
+    [
+        ("EXAMPLE.com", ":443", "example.com"),
+        ("EXAMPLE.com", ":8443", "example.com:8443"),
+        ("EXAMPLE.com", ":", "example.com"),
+        ("user:pass@example.com", ":443", "user:pass@example.com"),
+    ],
+)
+def test_deconstruct_url_trims_host_whitespace_before_port(
+    authority, port, normalized, whitespace
+):
+    """Trim the host before a port like the end of the authority."""
+    value = f"https://{authority}{whitespace}{port}/path"
+    assert deconstruct_url(value) == deconstruct_url(f"https://{authority}{port}/path")
+    assert url_normalize(value) == f"https://{normalized}/path"

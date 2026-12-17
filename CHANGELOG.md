@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Trim whitespace between the host and a port in one normalization pass, like whitespace ending the authority. `http://example.com :80/a` gave `http://example.com /a`, and only the next call gave `http://example.com/a`.
+
 ## [4.0.0] - 2026-11-18
 
 ### Upgrade notes

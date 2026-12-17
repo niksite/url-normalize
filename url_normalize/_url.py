@@ -84,7 +84,8 @@ def deconstruct_url(url: str) -> URL:
         host, _, port = host_port.partition(":")
     return URL(
         fragment=fragment,
-        host=host,
+        # A dropped default port would leave this whitespace ending the authority.
+        host=host.rstrip(),
         path=path,
         port=port or "",
         query=query,
