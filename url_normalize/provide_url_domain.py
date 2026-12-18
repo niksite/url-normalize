@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ._url import cleanup_url_input
+
 
 def provide_url_domain(url: str, default_domain: str | None = None) -> str:
     """Add default domain to URL if needed.
@@ -23,6 +25,6 @@ def provide_url_domain(url: str, default_domain: str | None = None) -> str:
     # Only apply to absolute paths (starting with '/')
     # but not scheme-relative URLs ('//')
     if url.startswith("/") and not url.startswith("//"):
-        return "//" + default_domain + url
+        return cleanup_url_input("//" + default_domain + url)
 
     return url

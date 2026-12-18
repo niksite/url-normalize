@@ -16,8 +16,8 @@ DEFAULT_PORT = {
     "wss": "443",
 }
 
-# Schemes whose missing authority slashes are repaired during input handling.
-AUTHORITY_SCHEMES = frozenset({"http", "https", "ftp", "ftps"})
+# Repair authority slashes and require a host for these schemes.
+AUTHORITY_SCHEMES = frozenset({"http", "https", "ftp", "ftps", "ws", "wss"})
 
 # An empty scheme allows path references; document-relative paths retain parents.
 PATH_NORMALIZATION_SCHEMES = frozenset(

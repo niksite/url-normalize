@@ -126,6 +126,10 @@ This hostname policy also applies to `default_domain` and custom `param_allowlis
 
 Preservation does not establish DNS validity. The generic registered-name syntax in [RFC 3986 section 3.2.2](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.2) is broader than DNS hostname syntax. Applications that require DNS-valid hostnames should validate them separately. Empty hosts in local file URLs and path references remain supported.
 
+For HTTP, HTTPS, FTP, FTPS, WS and WSS, both Python APIs raise `ValueError` if the host is missing or blank after input repair. The CLI exits with status 1. For example, `https://:443/example.net/x` and `ws://:80/example.net/x` are rejected because `example.net` is part of the path.
+
+For these schemes, the library repairs missing or extra slashes before the host, then applies domain filters. Both `///example.com/a` and `https:///example.com/a` become `https://example.com/a` with the default settings. Likewise, `wss:example.com/chat` and `wss:///example.com/chat` become `wss://example.com/chat`. This repair goes beyond [RFC 3986 normalization](https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3).
+
 Literal control characters, bidi controls and Unicode line/paragraph separators remaining in a parsed host, including an IPv6 zone identifier, raise `UnicodeError` (a `ValueError` subclass). The CLI exits with status 1 and a diagnostic that does not repeat the hostname. Existing input cleanup still removes tabs, carriage returns and newlines before parsing.
 
 ### IPv6 addresses
@@ -365,7 +369,7 @@ Equal normalized keys retain their original order, including when normalization 
 
 ### Default domain and scheme
 
-Use `default_domain` for paths starting with a single `/`. URLs starting with `//` already specify their host. This option does not resolve relative paths such as `../images/logo.png` against a page URL.
+Use `default_domain` for paths starting with a single `/`. Inputs starting with `//` bypass `default_domain`. This option does not resolve relative paths such as `../images/logo.png` against a page URL.
 
 ```python
 from url_normalize import url_normalize

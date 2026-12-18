@@ -642,9 +642,10 @@ def test_humanize_credentials_in_cli(invoke_cli):
 
 
 @pytest.mark.parametrize("option", [[], ["--humanize"]])
-def test_cli_parser_error_omits_authority(option):
+@pytest.mark.parametrize("authority", ["[::", ":443/example.net/x"])
+def test_cli_parser_error_omits_authority(option, authority):
     """Keep userinfo out of diagnostics on URL parsing failures."""
-    result = run_cli_subprocess(*option, "https://user:example-password@[::")
+    result = run_cli_subprocess(*option, f"https://user:example-password@{authority}")
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == "Error normalizing URL: Invalid URL authority\n"

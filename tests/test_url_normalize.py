@@ -26,6 +26,41 @@ def test_public_api_rejects_host_display_controls(transform, host):
 
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://:443/example.net/x",
+        "https://:8443/example.net/x",
+        "http://@/a",
+        "http://:80/",
+        "http://:80?q=1",
+        "http:// :80/a",
+        "https:// ./example.net/x",
+        "ftp://:21/a",
+        "ftps://user:password@/a",
+        "ws://:80/example.net/x",
+        "wss://:443/example.net/x",
+        "ws://@/example.net/x",
+        "wss://:8443/example.net/x",
+        "//:443/a",
+        "///",
+    ],
+)
+def test_public_api_rejects_missing_host(transform, value):
+    """A path must never become the host after dropping a port or userinfo."""
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        transform(value)
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize("domain", [":443", "\t", "\r\n", "/"])
+def test_public_api_rejects_missing_default_domain_host(transform, domain):
+    """A missing default host must not promote the first path segment."""
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        transform("/example.net/x", default_domain=domain)
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
 def test_public_api_rejects_default_domain_display_controls(transform):
     """Apply host display protection to an injected authority too."""
     with pytest.raises(ValueError, match=r"^Host must not contain display controls$"):
@@ -79,6 +114,28 @@ def test_public_api_rejects_invalid_default_scheme_even_when_unused(transform, v
 @pytest.mark.parametrize(
     ("value", "options", "expected"),
     [
+        ("///example.com/a", {}, "https://example.com/a"),
+        ("///example.com/a", {"default_domain": "\t"}, "https://example.com/a"),
+        ("/a", {"default_domain": "example.com\r\n"}, "https://example.com/a"),
+        ("https:///example.com/a", {}, "https://example.com/a"),
+        ("ws:example.com/chat", {}, "ws://example.com/chat"),
+        ("wss:///example.com/chat", {}, "wss://example.com/chat"),
+        (
+            "///EXAMPLE.com:443/chat?ref=1&id=2",
+            {"default_scheme": "WSS:", "param_denylist": {"example.com": "ref"}},
+            "wss://example.com/chat?id=2",
+        ),
+        (
+            "////EXAMPLE.com:80/a//b?ref=1&id=2",
+            {
+                "default_scheme": "HTTP:",
+                "collapse_slashes": False,
+                "param_denylist": {"example.com": "ref"},
+            },
+            "http://example.com/a//b?id=2",
+        ),
+        ("///tmp/doc", {"default_scheme": "file"}, "file:///tmp/doc"),
+        ("///tmp/app.sock", {"default_scheme": "unix"}, "unix:///tmp/app.sock"),
         (
             "/path?flag=#",
             {

@@ -7,15 +7,19 @@ import re
 from ._schemes import AUTHORITY_SCHEMES, looks_like_host_port
 from ._url import cleanup_url_input
 from .normalize_scheme import DEFAULT_SCHEME
+from .provide_url_domain import provide_url_domain
 
 
-def provide_url_scheme(url: str, default_scheme: str = DEFAULT_SCHEME) -> str:
+def provide_url_scheme(
+    url: str, default_scheme: str = DEFAULT_SCHEME, default_domain: str | None = None
+) -> str:
     """Attach a scheme to host inputs, preserving explicit relative references.
 
     Params:
         url : string : the URL
         default_scheme : string : default scheme, with an optional trailing colon
             and surrounding whitespace, e.g. 'https' or 'HTTPS:'
+        default_domain : optional domain for paths starting with a single slash
 
     Returns:
         string : updated url with validated/attached scheme
@@ -35,15 +39,18 @@ def provide_url_scheme(url: str, default_scheme: str = DEFAULT_SCHEME) -> str:
     default_scheme = default_scheme.lower()
 
     url = cleanup_url_input(url)
-    is_universal_scheme = url.startswith("//")
-    is_file_path = url == "-" or (url.startswith("/") and not is_universal_scheme)
-    is_relative_reference = re.match(r"\.{1,2}(?:/|[?#]|$)|[?#]", url)
-    if not url or is_file_path or is_relative_reference:
-        return url
-    if is_universal_scheme:
+    # Repair only the original input. A blank default domain must leave the
+    # host empty so the first path segment cannot become the destination.
+    if url.startswith("///") and default_scheme in AUTHORITY_SCHEMES:
+        url = "//" + url.lstrip("/")
+    url = provide_url_domain(url, default_domain)
+    if url.startswith("//"):
         return f"{default_scheme}:{url}"
+    is_relative_reference = re.match(r"\.{1,2}(?:/|[?#]|$)|[?#]", url)
+    if not url or url == "-" or url.startswith("/") or is_relative_reference:
+        return url
     if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", url):
-        return f"{default_scheme}://{url.lstrip('/')}"
+        return f"{default_scheme}://{url}"
     scheme_part, rest = url.split(":", 1)
     if looks_like_host_port(scheme_part, rest):
         return f"{default_scheme}://{url}"

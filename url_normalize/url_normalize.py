@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import overload
 
+from ._schemes import AUTHORITY_SCHEMES
 from ._url import cleanup_url_input, deconstruct_url, reconstruct_url
 from .normalize_fragment import normalize_fragment
 from .normalize_host import normalize_host
@@ -19,7 +20,6 @@ from .normalize_query import normalize_query
 from .normalize_scheme import DEFAULT_SCHEME, normalize_scheme
 from .normalize_userinfo import normalize_userinfo
 from .param_filter import _ParamRules  # noqa: TC001 - resolve runtime annotations
-from .provide_url_domain import provide_url_domain
 from .provide_url_scheme import provide_url_scheme
 
 
@@ -139,10 +139,13 @@ def url_normalize(  # noqa: PLR0913
         url = cleanup_url_input(url)
     if not url:
         return url
-    url = provide_url_domain(url, default_domain)
-    url = provide_url_scheme(url, default_scheme)
+    url = provide_url_scheme(url, default_scheme, default_domain)
     url_elements = deconstruct_url(url)
     url_elements = url_elements._replace(host=normalize_host(url_elements.host))
+    # Dropping a port or userinfo could otherwise turn the path into a host.
+    if url_elements.scheme in AUTHORITY_SCHEMES and not url_elements.host.strip():
+        msg = "Invalid URL authority"
+        raise ValueError(msg)
     url_elements = url_elements._replace(
         scheme=normalize_scheme(url_elements.scheme),
         userinfo=normalize_userinfo(url_elements.userinfo),

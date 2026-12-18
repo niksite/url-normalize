@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** Both Python APIs now raise `ValueError` for HTTP, HTTPS, FTP, FTPS, WS and WSS URLs with a missing or blank host, such as `https://:443/example.net/x`. The CLI exits with status 1. This prevents a path segment from becoming the host when the result is parsed again.
+- Repair missing or extra slashes before WebSocket hosts. For example, `wss:///example.com/chat` now becomes `wss://example.com/chat`, so domain filters apply to `example.com`.
+
+### Fixed
+
+- Normalize `///example.com/a` to `https://example.com/a` in one pass so domain filters see the host immediately. This also applies when the default scheme is HTTP, FTP, FTPS, WS or WSS. [#48](https://github.com/niksite/url-normalize/issues/48)
+
 ## [4.0.0] - 2026-11-18
 
 ### Upgrade notes
