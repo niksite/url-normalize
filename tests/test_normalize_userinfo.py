@@ -31,7 +31,7 @@ def test_normalize_userinfo_result_is_expected(userinfo: str, expected: str) -> 
         ("us%65r:%ff@", "user:%FF@"),
         ("user:50%@", "user:50%25@"),
         ("user:p@ss@", "user:p%40ss@"),
-        ('user:p"<>\\@', "user:p%22%3C%3E%5C@"),
+        ('user:p"<>%5c@', "user:p%22%3C%3E%5C@"),
     ],
 )
 def test_normalize_userinfo_encodes_component_data(userinfo, expected):
@@ -42,3 +42,8 @@ def test_normalize_userinfo_encodes_component_data(userinfo, expected):
         == f"http://{expected}example.com/"
     )
     assert normalize_userinfo(expected) == expected
+
+
+def test_backslash_in_isolated_userinfo_is_data():
+    """Only the URL parser interprets a backslash as a separator."""
+    assert normalize_userinfo('user:p"<>\\@') == "user:p%22%3C%3E%5C@"

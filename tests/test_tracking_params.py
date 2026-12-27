@@ -14,13 +14,14 @@ from url_normalize import url_humanize, url_normalize
             "&utm_referrer=10"
         ),
         "gclid=1&dclid=2&gbraid=3&wbraid=4&gad_source=5&gad_campaignid=6&srsltid=7",
-        "fbclid=1&msclkid=2&ttclid=3&twclid=4&yclid=5",
-        "mc_cid=1&mc_eid=2",
+        "fbclid=1&msclkid=2&ttclid=3&twclid=4",
+        "yclid=1&ymclid=2&ysclid=3&yzclid=4&yqrid=5&_openstat=a;b;c;d",
+        "mc_cid=1&mc_eid=2&mc_tc=3",
         (
             "mtm_campaign=1&mtm_keyword=2&mtm_source=3&mtm_medium=4&mtm_content=5"
             "&mtm_cid=6&mtm_group=7&mtm_placement=8&mtm_kwd=9&matomo_campaign=10"
             "&pk_campaign=11&piwik_campaign=12&pk_kwd=13&piwik_kwd=14&pk_keyword=15"
-            "&matomo_kwd=16"
+            "&matomo_kwd=16&mtm_cpn=17&mtm_clid=18"
         ),
     ],
 )
@@ -41,7 +42,7 @@ def test_tracker_removal_covers_documented_families(query):
 @pytest.mark.parametrize("api", [url_normalize, url_humanize])
 def test_tracker_removal_is_opt_in(api):
     """Retain attribution unless removal is explicitly requested."""
-    value = "https://example.com/?utm_source=email&ttclid=abc&srsltid=xyz&id=1"
+    value = "https://example.com/?utm_source=email&ttclid=abc&srsltid=xyz&ysclid=2&id=1"
     assert api(value) == value
     assert api(value, remove_tracking_params=False) == value
     assert api(value, remove_tracking_params=True) == "https://example.com/?id=1"
@@ -77,7 +78,8 @@ def test_tracker_removal_preserves_retained_query_syntax(api):
             "https://example.com/?utm_custom=1&gclid_extra=2&mc_internal=3"
             "&UTM_SOURCE=4&GCLID=5&utm_source%2Fx=6&utm_source+=7"
         ),
-        "https://example.com/?mkt_tok=1&_ga=2&_gl=3&igshid=4&ysclid=5&vero_id=6",
+        "https://example.com/?mkt_tok=1&_ga=2&_gl=3&igshid=4&ysclid_extra=5&vero_id=6",
+        "https://example.com/?from=shop&YSCLID=1&openstat=2&mc_tc_id=3&mtm_custom=4",
         "https://example.com/#/route?utm_source=email",
     ],
 )

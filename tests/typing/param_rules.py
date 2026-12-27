@@ -5,7 +5,7 @@ from collections.abc import Set as AbstractSet
 from types import MappingProxyType
 from typing import assert_type
 
-from url_normalize import url_humanize, url_normalize
+from url_normalize import try_normalize, url_humanize, url_normalize
 
 
 def check_interfaces(
@@ -34,6 +34,7 @@ def check_invalid_rules() -> None:
     """Require each suppression to match an actual rejected call."""
     # unused-ignore-comment is an error: these checks fail if a bad call is accepted.
     value = "https://example.com/?id=1"
+    try_normalize(value, param_allowlist=[1])  # ty: ignore[invalid-argument-type]
     url_normalize(value, param_allowlist=[1])  # ty: ignore[no-matching-overload]
     url_humanize(value, param_denylist={1: "id"})  # ty: ignore[no-matching-overload]
     url_normalize(value, param_allowlist={"example.com": 1})  # ty: ignore[no-matching-overload]

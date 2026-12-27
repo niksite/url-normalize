@@ -8,11 +8,11 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import url_normalize
-from url_normalize import url_humanize
+from url_normalize import try_normalize, url_humanize
 from url_normalize import url_normalize as normalize
 
 
-def cli(*args: str) -> subprocess.CompletedProcess[bytes]:
+def cli(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
     """Launch the installed entry point and capture the actual UTF-8 bytes."""
     filename = "url-normalize.exe" if os.name == "nt" else "url-normalize"
     executable = Path(sysconfig.get_path("scripts")) / filename
@@ -20,7 +20,12 @@ def cli(*args: str) -> subprocess.CompletedProcess[bytes]:
     env.pop("PYTHONPATH", None)
     env["PYTHONIOENCODING"] = "cp1252"
     return subprocess.run(  # noqa: S603 - exercise this environment's installed CLI
-        [str(executable), *args], env=env, capture_output=True, check=False, timeout=30
+        [str(executable), *args],
+        input=stdin,
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=30,
     )
 
 
@@ -39,6 +44,8 @@ def main() -> None:
 
     value = "HTTP://Example.COM:80/a/../b"
     assert normalize(value) == "http://example.com/b"
+    assert try_normalize(value) == normalize(value)
+    assert try_normalize("https://example.com:abc/") is None
     assert normalize(None) is None
     assert url_humanize("") == ""
     unicode_url = "https://example.com/日本語?q=café"
@@ -90,6 +97,19 @@ def main() -> None:
         assert result.returncode == 0, result.stderr
         assert result.stderr == b"", result.stderr
         assert result.stdout.decode("utf-8").splitlines() == [expected], result.stdout
+
+    result = cli(
+        "--humanize",
+        "--strip-credentials",
+        "--strip-text-fragment",
+        stdin=f"{unicode_url}\r\nhttps://user@EXAMPLE.org/#intro:~:text=test".encode(),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == b"", result.stderr
+    assert result.stdout.decode("utf-8").splitlines() == [
+        unicode_url,
+        "https://example.org/#intro",
+    ], result.stdout
 
     result = cli("https://example.com/", "--日本語")
     assert result.returncode == 2, result  # noqa: PLR2004 - argparse usage error

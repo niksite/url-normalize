@@ -6,39 +6,56 @@ import re
 from typing import NamedTuple
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
-# Limit zone handling to a bracketed host in the authority, after any userinfo.
-_SCOPED_HOST = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?P<authority>(?:[^/?#]*@)?"
-    r"\[[A-Fa-f0-9:.]+%)(?P<zone>[^][/?#@]+)\]"
+from ._schemes import WINDOWS_DRIVE_LETTER
+
+C0_AND_SPACE = "".join(map(chr, range(0x21)))
+LEADING_PADDING = re.compile(r"^[\x00-\x20\s\ufeff]+")
+_AUTHORITY = re.compile(
+    r"(?:(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*):)?//(?P<authority>[^/?#]*)"
 )
+_SCOPED_HOST = re.compile(r"\[[A-Fa-f0-9:.]+%(?P<zone>[^][/?#@]+)\]")
+
+
+def _validation_authority(authority: str, scheme: str) -> str:
+    """Keep credential data out of urlsplit's IPv6 and NFKC host checks."""
+    userinfo, separator, host_port = authority.rpartition("@")
+    if scoped := _SCOPED_HOST.match(host_port):
+        # ipaddress permits a single scope separator. Mask only further %HH
+        # markers in the zone, keeping all other address checks.
+        start, end = scoped.span("zone")
+        zone = re.sub(r"%(?=[0-9A-Fa-f]{2})", "_", scoped["zone"])
+        host_port = host_port[:start] + zone + host_port[end:]
+    # File URLs have no credentials in the browser URL model.
+    if scheme == "file":
+        return userinfo + separator + host_port
+    return host_port
 
 
 def _split_url(url: str) -> SplitResult:
-    """Validate URL syntax without asking ipaddress to decode zone escapes."""
-    scoped = _SCOPED_HOST.match(url) if "%" in url and "[" in url else None
-    parser_input = url
-    if scoped:
-        # ipaddress permits a single scope separator. Mask only further %HH
-        # markers inside the zone, keeping all other parser checks and offsets.
-        start, end = scoped.span("zone")
-        zone = re.sub(r"%(?=[0-9A-Fa-f]{2})", "_", scoped["zone"])
-        parser_input = url[:start] + zone + url[end:]
+    """Validate the host and port while preserving credentials and zone escapes."""
+    authority = None
+    # Plain ASCII credentials need no special handling unless they contain brackets.
+    needs_mask = "[" in url or "]" in url or (not url.isascii() and "@" in url)
+    if (needs_mask or url[-1:] in C0_AND_SPACE) and (match := _AUTHORITY.match(url)):
+        start, end = match.span("authority")
+        authority = match["authority"]
+        if end == len(url):
+            authority = authority.rstrip(C0_AND_SPACE)
+        checked = _validation_authority(authority, (match["scheme"] or "").lower())
+        url = url[:start] + checked + url[end:]
     try:
-        parts = urlsplit(parser_input)
+        parts = urlsplit(url)
     except ValueError:
         # Parser messages may contain the complete authority, including credentials.
         msg = "Invalid URL authority"
         raise ValueError(msg) from None
-    if scoped:
-        start = scoped.start("authority")
-        parts = parts._replace(netloc=url[start : start + len(parts.netloc)])
-    return parts
+    return parts if authority is None else parts._replace(netloc=authority)
 
 
 def cleanup_url_input(url: str) -> str:
-    """Remove parser-ignored characters before URL classification."""
-    # Match urlsplit's C0/tab/newline cleanup, retaining Unicode whitespace support.
-    url = re.sub(r"^[\x00-\x20\s]+", "", url)
+    """Remove leading padding and byte order marks before URL classification."""
+    url = LEADING_PADDING.sub("", url)
+    # Like urlsplit, discard tabs and line breaks anywhere in the input.
     return url.replace("\t", "").replace("\r", "").replace("\n", "")
 
 
@@ -74,7 +91,11 @@ def deconstruct_url(url: str) -> URL:
     """
     scheme, auth, path, query, fragment = _split_url(url)
     before_fragment, fragment_separator, _ = url.partition("#")
-    userinfo, separator, host_port = auth.rstrip().rpartition("@")
+    auth = auth.rstrip()
+    if scheme == "file" and WINDOWS_DRIVE_LETTER.fullmatch(auth):
+        # A drive in the file host position belongs to the path.
+        auth, path = "", f"/{auth}{path}"
+    userinfo, separator, host_port = auth.rpartition("@")
     userinfo += separator
     if host_port.startswith("["):
         host, _, port = host_port.partition("]")

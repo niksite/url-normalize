@@ -7,24 +7,33 @@
 [![License](https://img.shields.io/pypi/l/url-normalize.svg)](https://github.com/niksite/url-normalize/blob/master/LICENSE)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-Normalize URL spelling consistently for storage, comparison, and display. Use `url_normalize()` for normalized URLs and `url_humanize()` for readable display URLs.
+Normalize URL spelling consistently for storage, comparison, and display. Use `url_normalize()` for normalized URLs and `url_humanize()` for readable display URLs. Use [`try_normalize()`](#handling-malformed-urls) to get `None` when a URL cannot be normalized.
 
 Requires **Python 3.11 or newer**. Normalization operates on URL text; it does not fetch pages or follow redirects.
 
 ## Installation
 
-These examples use url-normalize 4.0.0. If you store normalized URLs or use custom parameter filters, read the [4.0.0 upgrade notes](CHANGELOG.md#400---2026-11-18) before upgrading. The [3.1.0 usage guide](https://github.com/niksite/url-normalize/blob/v3.1.0/README.md) covers the previous release.
+These examples use url-normalize 4.1.0. Read the
+[4.1.0 upgrade notes](CHANGELOG.md#410---2026-12-26) if you store normalized
+URLs, filter parameters by domain or handle malformed input. If you're
+upgrading from 3.x, also read the
+[4.0.0 upgrade notes](CHANGELOG.md#400---2026-11-18).
+
+For earlier versions, see the [4.0.0 guide][guide-4] or [3.1.0 guide][guide-3].
+
+[guide-4]: https://github.com/niksite/url-normalize/blob/v4.0.0/README.md
+[guide-3]: https://github.com/niksite/url-normalize/blob/v3.1.0/README.md
 
 Install the library and CLI:
 
 ```sh
-python -m pip install "url-normalize>=4.0.0"
+python -m pip install "url-normalize>=4.1.0"
 ```
 
 Or install the CLI in its own environment with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv tool install "url-normalize>=4.0.0"
+uv tool install "url-normalize>=4.1.0"
 ```
 
 ## Quick start
@@ -64,11 +73,15 @@ url-normalize "HTTP://Example.COM:80/a/../b"
 | Preserve fragment routes | `https://example.com/#!/users/42` | `https://example.com/#!/users/42` |
 | Preserve text-highlight syntax | `https://example.com/#:~:text=hello%20world` | `https://example.com/#:~:text=hello%20world` |
 
-In query parameters, `+`, `%2B`, and `%20` remain distinct. Parameter filtering is disabled by default. Fragments are preserved and normalized by default, including hashbang routes (`#!/route`) and text directives (`#:~:text=hello`). Use `strip_fragment=True` to remove the entire fragment explicitly.
+Before detecting the scheme or applying a default domain, the library and CLI ignore leading whitespace and byte order marks (`U+FEFF`). A `U+FEFF` inside a path or query remains part of the data.
+
+When a URL ends at the host or port, trailing [C0 controls and spaces](https://url.spec.whatwg.org/#concept-basic-url-parser) are ignored. For example, `"https://example.org:443\x00"` becomes `https://example.org/`. A NUL before `/`, `?` or `#` still causes an error in the host or port. Trailing spaces and NULs in paths, queries and fragments remain data.
+
+In query parameters, `+`, `%2B`, and `%20` remain distinct. Parameter filtering is disabled by default. Fragments are preserved and normalized by default, including hashbang routes (`#!/route`) and text directives (`#:~:text=hello`). You can [remove only text highlights](#fragment-removal) or the entire fragment.
 
 Fragments keep literal RFC 3986 fragment punctuation and existing ASCII escapes, with uppercase escape hex. This deliberately includes escaped letters, hyphens and tildes: fragment syntax can be interpreted before percent-decoding. For example, `#:%7E:text=hello` stays encoded instead of becoming an active text directive. Unicode text uses UTF-8 and NFC normalization as usual. Hashbang fragments are no longer converted into `_escaped_fragment_` query parameters.
 
-Empty query and fragment delimiters are removed by default. Set `keep_empty_components=True` in either Python API, or use `--keep-empty-components` in the CLI, to retain them when your application needs to distinguish an empty component from an absent one. For example, `https://example.com/?#` stays unchanged with this option.
+Empty query and fragment delimiters are removed by default. Set `keep_empty_components=True` in Python, or use `--keep-empty-components` in the CLI, to retain them when your application needs to distinguish an empty component from an absent one. For example, `https://example.com/?#` stays unchanged with this option.
 
 The option applies to query and fragment delimiters. Empty parameter values such as `flag=` are preserved with either setting. Empty query fields are still removed: `?a&&b&` becomes `?a&b`, while `?&&` disappears by default or becomes `?` with `keep_empty_components=True`.
 
@@ -76,9 +89,9 @@ Normalization applies consistent spelling rules; it does not establish whether t
 
 ## Python API
 
-Both functions accept a URL as `str` or `None` and return `str` or `None`. An empty string and `None` are returned unchanged. Malformed input can raise `ValueError`, including `UnicodeError` for invalid hostnames.
+All three functions accept a URL as `str` or `None`. An empty string and `None` are returned unchanged. For malformed URLs, `url_normalize()` and `url_humanize()` can raise `ValueError`, including `UnicodeError` for invalid hostnames. `try_normalize()` returns `None` in those cases.
 
-Return types follow the input type: a `str` input gives a `str` result, `None` gives `None`, and a value typed as `str | None` gives `str | None`. Type checkers can therefore use the string result directly:
+For `url_normalize()` and `url_humanize()`, return types follow the input type. A `str` input gives a `str` result, `None` gives `None`, and a value typed as `str | None` gives `str | None`.
 
 ```python
 from url_normalize import url_normalize
@@ -88,14 +101,33 @@ print(result.startswith("http://"))
 # Output: True
 ```
 
-The same contract applies to `url_humanize()` and every keyword option. An empty string result is still a string, including when `strip_fragment=True` removes a fragment-only reference.
+### Handling malformed URLs
 
-The following options are keyword-only and apply to both functions:
+Use `try_normalize()` (new in 4.1) when processing URLs that may be malformed. It applies the same repairs and options as `url_normalize()` and returns the same string on success. Its return type is `str | None` even for string input.
+
+```python
+from url_normalize import try_normalize
+
+for value in ["https://example.org:bad/", "EXAMPLE.org/a?utm_source=email"]:
+    result = try_normalize(value, remove_tracking_params=True)
+    if result is not None:
+        print(result)
+# Output: https://example.org/a
+```
+
+Check `is not None` to keep valid empty results such as `try_normalize("#section", strip_fragment=True)`. Use `url_normalize()` if you need the reason a URL failed. The [CLI](#command-line-usage) reports errors on standard error and continues with the next URL in a batch.
+
+Configuration errors still raise. For example, `try_normalize("https://example.org:bad/")` returns `None`, while `try_normalize("/", default_domain="example.org:bad")` raises `ValueError`. The default domain is checked only when used. Errors from query rules and invalid `default_scheme` settings also propagate.
+
+### Keyword options
+
+All three functions accept the same keyword-only options.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `default_scheme` | `"https"` | Scheme to add to bare hosts and network-path references such as `//example.com/`. Accepts uppercase, surrounding whitespace and one optional trailing colon. |
 | `default_domain` | `None` | Domain to add to an absolute path such as `/images/logo.png`. |
+| `strip_credentials` | `False` | Remove the username and password from the [URL authority](#credential-removal). |
 | `filter_params` | `False` | Enable built-in domain filtering when no custom allowlist is supplied. |
 | `param_allowlist` | `None` | Keep one name, a sequence or set of names, or names from a domain mapping. Supplying a rule enables filtering, including an empty collection. |
 | `param_denylist` | `None` | Remove names using the same rule forms as the allowlist, without an extra flag. Denied names override allowed names; an empty collection removes nothing. |
@@ -105,12 +137,13 @@ The following options are keyword-only and apply to both functions:
 | `remove_trailing_slash` | `False` | Remove the entire trailing run of literal path slashes, keeping `/` for the root. Uses the same scheme scope as `collapse_slashes`. |
 | `keep_empty_components` | `False` | Keep query (`?`) and fragment (`#`) delimiters when their content is empty, including a query emptied by parameter filtering. |
 | `strip_fragment` | `False` | Remove the entire fragment and its `#` delimiter, overriding `keep_empty_components` for the fragment only. |
+| `strip_text_fragment` | `False` | Remove [text highlights](#fragment-removal) while keeping anchors and other fragment directives. |
 
 Unicode URL characters always use UTF-8 percent encoding.
 
 ### Hostname boundaries
 
-Leading dots, empty interior labels, repeated trailing dots, and dot-only hosts are preserved in both APIs. A single trailing dot is removed when other host characters precede it. ASCII dots and their IDNA equivalents (`。`, `．`, `｡`) follow the same rule:
+Leading dots, empty interior labels, repeated trailing dots, and dot-only hosts are preserved. A single trailing dot is removed when other host characters precede it. ASCII dots and their IDNA equivalents (`。`, `．`, `｡`) follow the same rule:
 
 | Input | Result |
 | --- | --- |
@@ -122,15 +155,39 @@ Leading dots, empty interior labels, repeated trailing dots, and dot-only hosts 
 | `https://../` | `https://../` |
 | `https://a。。example.com/` | `https://a..example.com/` |
 
-This hostname policy also applies to `default_domain` and custom `param_allowlist` domain keys. Entries for `.example.com` and `example.com` remain distinct; an unusual host can have its own explicit allowlist entry. The CLI uses the same normalization policy.
+Following [browser domain processing](https://url.spec.whatwg.org/#idna), the library accepts labels longer than 63 bytes. An ASCII hostname stays usable even if `url_humanize()` cannot decode an `xn--` label. In that case the label stays in ASCII.
+
+Unicode mapping can leave a label empty. The surrounding dots are preserved, so `"https://example.\u200b.org/"` and `https://example.%E2%80%8B.org/` both become `https://example..org/`. If the entire hostname disappears or mapping introduces a literal `[` or `]` into a name, the URL is [rejected](#handling-malformed-urls).
+
+This hostname policy also applies to `default_domain` and custom `param_allowlist` and `param_denylist` domain keys. Entries for `.example.com` and `example.com` remain distinct. The CLI uses the same normalization policy.
 
 Preservation does not establish DNS validity. The generic registered-name syntax in [RFC 3986 section 3.2.2](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.2) is broader than DNS hostname syntax. Applications that require DNS-valid hostnames should validate them separately. Empty hosts in local file URLs and path references remain supported.
 
-For HTTP, HTTPS, FTP, FTPS, WS and WSS, both Python APIs raise `ValueError` if the host is missing or blank after input repair. The CLI exits with status 1. For example, `https://:443/example.net/x` and `ws://:80/example.net/x` are rejected because `example.net` is part of the path.
+For HTTP, HTTPS, FTP, FTPS, WS and WSS, a missing or blank host after input repair causes `url_normalize()` and `url_humanize()` to raise `ValueError`. `try_normalize()` returns `None` and the CLI exits with status 1. For example, `https://:443/example.net/x` and `ws://:80/example.net/x` are rejected because `example.net` is part of the path.
 
 For these schemes, the library repairs missing or extra slashes before the host, then applies domain filters. Both `///example.com/a` and `https:///example.com/a` become `https://example.com/a` with the default settings. Likewise, `wss:example.com/chat` and `wss:///example.com/chat` become `wss://example.com/chat`. This repair goes beyond [RFC 3986 normalization](https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.3).
 
-Literal control characters, bidi controls and Unicode line/paragraph separators remaining in a parsed host, including an IPv6 zone identifier, raise `UnicodeError` (a `ValueError` subclass). The CLI exits with status 1 and a diagnostic that does not repeat the hostname. Existing input cleanup still removes tabs, carriage returns and newlines before parsing.
+For the [WHATWG special schemes](https://url.spec.whatwg.org/#special-scheme) (HTTP, HTTPS, FTP, WS, WSS and file), a literal backslash acts like `/` before the first `?` or `#`. For example, `https://one.example\@two.example/` becomes `https://one.example/@two.example/`. The host is `one.example`, so its domain filters apply. With no explicit scheme, `default_scheme` determines this behavior before `default_domain` is added.
+
+Use `%5C` for a backslash in a username, password or path. For example, `https://user:pa%5Css@example.org/` keeps the password intact. A literal backslash there would end the authority at `user:pa`, making `pa` an invalid port. Backslashes in queries and fragments are encoded as `%5C`. FTPS and custom schemes keep their existing separator rules.
+
+In `file:` URLs, a [Windows drive letter](https://url.spec.whatwg.org/#windows-drive-letter) such as `C:` or `C|` belongs to the path. For example, `file://C:\Dir\File` becomes `file:///C:/Dir/File` with an empty host. In `file://c/Dir/File`, `c` is a server name and its domain filters apply.
+
+If a parsed host or IPv6 zone identifier contains literal controls, bidi controls or Unicode line/paragraph separators, `url_normalize()` and `url_humanize()` raise `UnicodeError` (a `ValueError` subclass). `try_normalize()` returns `None`. The CLI exits with status 1 and a diagnostic that does not repeat the hostname. Existing input cleanup still removes tabs, carriage returns and newlines before parsing.
+
+### Credential removal
+
+Set `strip_credentials=True` or pass `--strip-credentials` to remove the username and password before sharing or displaying a link. The option also removes a username without a password. By default, credentials are preserved.
+
+```python
+from url_normalize import url_normalize
+
+url = "https://alice:p%40ss@example.org:8443/report?token=demo"
+print(url_normalize(url, strip_credentials=True))
+# Output: https://example.org:8443/report?token=demo
+```
+
+Only credentials in the parsed authority are removed. An address in `mailto:alice@example.org`, an `@` in a path and secrets in query parameters remain. Use [parameter filtering](#query-parameter-filtering) to remove known query keys. Removing credentials can change which resources a client can access.
 
 ### IPv6 addresses
 
@@ -142,15 +199,15 @@ Equivalent bracketed IPv6 addresses use a consistent spelling: lowercase hexadec
 | `https://[FE80:0:0:0:0:0:0:ABCD%25EthA]/` | `https://[fe80::abcd%25EthA]/` |
 | `https://[::FFFF:C000:280]/` | `https://[::ffff:192.0.2.128]/` |
 
-Zone identifiers, including their case and percent-encoding spelling, are preserved. IPv4-mapped IPv6 addresses use `::ffff:` followed by dotted decimal; other IPv6 addresses use hexadecimal groups. IPvFuture literals retain their existing case normalization. These rules apply to both APIs, the CLI, `default_domain`, and allowlist keys. Expanded and compressed allowlist keys now match the same address; when entries conflict, the canonical key takes precedence.
+Zone identifiers, including their case and percent-encoding spelling, are preserved. IPv4-mapped IPv6 addresses use `::ffff:` followed by dotted decimal. Other IPv6 addresses use hexadecimal groups. IPvFuture literals retain their existing case normalization. These rules apply to all three functions, the CLI, `default_domain`, and allowlist keys. Expanded and compressed allowlist keys now match the same address. When entries conflict, the canonical key takes precedence.
 
 ### Port normalization
 
 ASCII decimal ports lose leading zeroes, and scheme defaults are removed: `http://example.com:0080/` becomes `http://example.com/`, while `https://example.com:0080/` becomes `https://example.com:80/`. An empty port and its colon are removed too. Numeric normalization uses string operations, including for heavily padded numbers.
 
-Nonempty parsed ports must contain only ASCII digits (`0–9`), following [RFC 3986 section 3.2.3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.3). Other port text raises `ValueError: Port must contain only ASCII digits`. For example, `http://example.com:abc/`, `http://example.com:８０/`, `http://example.com:²/`, and `http://example.com:-1/` are rejected. Percent-encoded digits are rejected too; Unicode digits are not converted to ASCII port numbers.
+Nonempty parsed ports must contain only ASCII digits (`0–9`), following [RFC 3986 section 3.2.3](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.3). Other port text causes `url_normalize()` and `url_humanize()` to raise `ValueError: Port must contain only ASCII digits`. For example, `http://example.com:abc/`, `http://example.com:８０/`, `http://example.com:²/`, and `http://example.com:-1/` are rejected. Percent-encoded digits are rejected too. Unicode digits are not converted to ASCII port numbers.
 
-The check applies to ports in URL authorities, including custom schemes and `default_domain`. Colons elsewhere, such as `mailto:user:abc@example.com` and `./example.com:abc/path`, retain their existing behavior. Both Python APIs use the same rule. The CLI exits with status 1, writes a diagnostic to stderr and prints no URL when port syntax is invalid.
+The check applies to ports in URL authorities, including custom schemes and `default_domain`. [`try_normalize()`](#handling-malformed-urls) returns `None` for an invalid port in the URL and raises for an invalid port in an applied default domain. Colons elsewhere, such as `mailto:user:abc@example.com` and `./example.com:abc/path`, retain their existing behavior. The CLI exits with status 1, writes a diagnostic to stderr and prints no URL when port syntax is invalid.
 
 Normalization does not check the transport's port range: `https://example.com:065536/` becomes `https://example.com:65536/`. Range validation remains the caller's responsibility.
 
@@ -176,17 +233,33 @@ print(url_normalize(url, collapse_slashes=False, remove_trailing_slash=True))
 
 print(url_normalize("https://example.com/a//../b"))
 # Output: https://example.com/a/b
+
+# Parent segments stop at the drive root.
+print(url_normalize(r"file://C:\Dir\..\..\doc"))
+# Output: file:///C:/doc
 ```
 
 Path operations run in order: resolve dot segments, collapse slash runs unless disabled, then optionally remove trailing slashes. In `/a//../b`, `..` removes the empty segment, leaving `/a/b` with either collapse setting. Encoded separators such as `%2F` remain encoded. Query and fragment handling follows the usual normalization rules.
 
-Collapsing retains a single trailing slash. Enable `remove_trailing_slash` to remove it as well; `/a//b///` then becomes `/a/b`. With `collapse_slashes=False`, trailing-slash removal preserves internal slash runs, producing `/a//b`. The root remains `/`, including when the input path consists entirely of slashes.
+Collapsing retains a single trailing slash. With `remove_trailing_slash=True`, `/a//b///` becomes `/a/b`. With `collapse_slashes=False`, trailing-slash removal preserves internal slash runs, producing `/a//b`. A root path keeps its slash, including `/` and Windows drive roots such as `file:///C:/`.
 
 These path operations apply to HTTP, HTTPS, WS, WSS, FTP, file URLs and path references. Document-relative paths resolve internal dots while retaining leading `../` segments that need a base URL. Other schemes keep their existing path handling. When collapsing is disabled, a root-relative path that would start with `//` retains a `/.` prefix to avoid being interpreted as a hostname; for example, `/a/..//b` becomes `/.//b`.
 
 ### Fragment removal
 
-Set `strip_fragment=True` in either Python API, or use `--strip-fragment` in the CLI, to build URLs without document positions. For example, a crawler can use the same fetch key for links to different sections of one article. Fragments are handled separately from retrieval under [RFC 3986 section 3.5](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.5).
+To clean up a link copied with a browser's text highlight, use `strip_text_fragment=True` or `--strip-text-fragment` (new in 4.1). The section anchor still takes the reader to the right part of the page.
+
+```python
+from url_normalize import url_normalize
+
+url = "https://example.org/guide#install:~:text=Run%20pip&text=Example"
+print(url_normalize(url, strip_text_fragment=True))
+# Output: https://example.org/guide#install
+```
+
+Following the [fragment directive syntax](https://wicg.github.io/scroll-to-text-fragment/), the option removes every field starting with literal, case-sensitive `text=` after the first `:~:`. Other directives keep their order. Encoded lookalikes such as `#part:%7E:text=hello` stay intact. If the highlight was the whole fragment, the `#` disappears unless `keep_empty_components=True`. Removing the entire fragment takes precedence.
+
+Set `strip_fragment=True` in Python, or use `--strip-fragment` in the CLI, to build URLs without document positions. For example, a crawler can use the same fetch key for links to different sections of one article. Fragments are handled separately from retrieval under [RFC 3986 section 3.5](https://www.rfc-editor.org/rfc/rfc3986.html#section-3.5).
 
 ```python
 from url_normalize import url_normalize
@@ -313,7 +386,7 @@ When both rules apply, a parameter must be allowed and must not be denied. For e
 
 ### Tracking parameter removal
 
-Set `remove_tracking_params=True` to remove known attribution parameters on any domain while retaining other query names. This works in both Python APIs and does not enable the built-in domain allowlist. It is disabled by default because removing attribution changes campaign measurement.
+Set `remove_tracking_params=True` to remove known attribution parameters on any domain while retaining other query names. This works in all three functions and does not enable the built-in domain allowlist. It is disabled by default because removing attribution changes campaign measurement.
 
 ```python
 from url_normalize import url_normalize
@@ -340,9 +413,10 @@ The preset removes these exact names, based on provider documentation:
 | --- | --- | --- |
 | UTM | `utm_id`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_source_platform`, `utm_term`, `utm_content`, `utm_creative_format`, `utm_marketing_tactic`, `utm_referrer` | [Google Analytics](https://support.google.com/analytics/answer/10917952), [Analytics schema](https://developers.google.com/analytics/devguides/reporting/data/v1/api-schema), [Yandex](https://yandex.com/support/metrica/en/general/source-tags) |
 | Google attribution | `gclid`, `dclid`, `gbraid`, `wbraid`, `gad_source`, `gad_campaignid`, `srsltid` | [Analytics identifiers](https://support.google.com/analytics/answer/16479993?hl=en), [Google Ads](https://support.google.com/google-ads/answer/10417364?hl=en), [Merchant Center](https://support.google.com/merchants/answer/15191080) |
-| Other click identifiers | `fbclid`, `msclkid`, `ttclid`, `twclid`, `yclid` | [Meta](https://github.com/facebook/capi-param-builder/blob/main/client_js/README.md), [Microsoft](https://learn.microsoft.com/en-us/advertising/guides/uet-conversion-api-integration), [TikTok](https://ads.tiktok.com/help/article/tiktok-click-id?lang=en), [X](https://business.x.com/en/help/campaign-measurement-and-analytics/conversion-tracking-for-websites), [Yandex](https://yandex.com/support/metrica/en/general/source-tags) |
-| Mailchimp | `mc_cid`, `mc_eid` | [Mailchimp](https://mailchimp.com/developer/marketing/concepts/e-commerce/) |
-| Matomo / Piwik | `mtm_campaign`, `mtm_keyword`, `mtm_source`, `mtm_medium`, `mtm_content`, `mtm_cid`, `mtm_group`, `mtm_placement`, `mtm_kwd`, `matomo_campaign`, `pk_campaign`, `piwik_campaign`, `pk_kwd`, `piwik_kwd`, `pk_keyword`, `matomo_kwd` | [Campaign parameters](https://matomo.org/faq/reports/advanced-how-to-manually-build-campaign-tracking-urls/), [Default parameters](https://matomo.org/faq/how-to/faq_120/), [Aliases](https://plugins.matomo.org/MarketingCampaignsReporting) |
+| Other click identifiers | `fbclid`, `msclkid`, `ttclid`, `twclid` | [Meta](https://github.com/facebook/capi-param-builder/blob/main/client_js/README.md), [Microsoft](https://learn.microsoft.com/en-us/advertising/guides/uet-conversion-api-integration), [TikTok](https://ads.tiktok.com/help/article/tiktok-click-id?lang=en), [X](https://business.x.com/en/help/campaign-measurement-and-analytics/conversion-tracking-for-websites) |
+| Yandex / Openstat | `yclid`, `ymclid`, `ysclid`, `yzclid`, `yqrid`, `_openstat` | [Yandex](https://yandex.com/support/metrica/en/general/source-tags) |
+| Mailchimp | `mc_cid`, `mc_eid`, `mc_tc` | [Mailchimp](https://mailchimp.com/developer/marketing/concepts/e-commerce/) |
+| Matomo / Piwik | `mtm_campaign`, `mtm_keyword`, `mtm_source`, `mtm_medium`, `mtm_content`, `mtm_cid`, `mtm_group`, `mtm_placement`, `mtm_kwd`, `mtm_cpn`, `mtm_clid`, `matomo_campaign`, `pk_campaign`, `piwik_campaign`, `pk_kwd`, `piwik_kwd`, `pk_keyword`, `matomo_kwd` | [Campaign parameters](https://matomo.org/faq/reports/advanced-how-to-manually-build-campaign-tracking-urls/), [Default parameters](https://matomo.org/faq/how-to/faq_120/), [Aliases](https://plugins.matomo.org/MarketingCampaignsReporting) |
 
 Matching uses normalized query keys: `%75tm_source` matches `utm_source`. Names remain case-sensitive, so `UTM_SOURCE` is retained. There are no prefix or wildcard rules: `utm_custom` and `gclid_extra` remain. Generic names such as `ref`, `source`, `keyword`, and `session_id` are retained because they can select content or identify a session. The preset only examines query keys; it does not remove matching words from paths, parameter values or fragment routes.
 
@@ -350,7 +424,7 @@ The preset adds removals to `param_denylist` and takes precedence over `param_al
 
 ### Query sorting
 
-Use `sort_query=True` in either Python API, or `--sort-query` in the CLI, when your application treats the order of different query keys as irrelevant. This can produce common cache or deduplication keys. Sorting is disabled by default because some applications depend on query order.
+Use `sort_query=True` in Python, or `--sort-query` in the CLI, when your application treats the order of different query keys as irrelevant. This can produce common cache or deduplication keys. Sorting is disabled by default because some applications depend on query order.
 
 ```python
 from url_normalize import url_normalize
@@ -394,7 +468,7 @@ Malformed values such as `https://`, `https::`, or an empty scheme raise `ValueE
 
 ### Relative references
 
-Explicit references starting with `./`, `../`, `?`, or `#` stay relative in both APIs and the CLI. The standalone paths `.` and `..`, including query or fragment suffixes, also stay relative. `default_domain` and `default_scheme` do not turn these references into absolute URLs.
+Explicit references starting with `./`, `../`, `?`, or `#` stay relative in Python and the CLI. The standalone paths `.` and `..`, including query or fragment suffixes, also stay relative. `default_domain` and `default_scheme` do not turn these references into absolute URLs.
 
 ```python
 from url_normalize import url_normalize
@@ -451,7 +525,7 @@ print(readable)
 assert url_normalize(readable) == normalized
 ```
 
-Credentials retain reserved escapes, including `%40` for an `@` inside a username
+By default, credentials retain reserved escapes, including `%40` for an `@` inside a username
 or password. This leaves a single literal `@` separating credentials from the
 host. Safe Unicode around those escapes can still become readable:
 
@@ -465,12 +539,37 @@ print(url_humanize("https://us%C3%A9r%40example.net:p%C3%A4ss@example.com/"))
 # Output: https://usér%40example.net:päss@example.com/
 ```
 
+All three functions [percent-encode](https://url.spec.whatwg.org/#userinfo-percent-encode-set)
+brackets and Unicode delimiter lookalikes in credentials. For example,
+`https://user:p[ass@example.org/` becomes `https://user:p%5Bass@example.org/`
+and `https://us＠er@example.org/` becomes `https://us%EF%BC%A0er@example.org/`.
+Unicode characters that fold to a backslash or square bracket, such as
+`＼` (U+FF3C) and `］` (U+FF3D), also stay escaped.
 Existing encoded colons, slashes and brackets in credentials remain encoded too.
 The CLI's `--humanize` mode follows the same policy.
 
 ## Command-line usage
 
-The CLI accepts one URL per invocation and prints the result to standard output. Quote URLs containing shell characters such as `&`.
+Pass a URL as an argument or pipe one UTF-8 URL per line into the CLI. An explicit URL always takes precedence over standard input. Quote arguments containing shell characters such as `&`.
+
+```sh
+printf '%s\n' 'example.org/a?utm_source=email' 'example.org/b' | url-normalize --remove-tracking-params
+# Output: https://example.org/a
+# Output: https://example.org/b
+
+# Remove credentials and highlights from a file of URLs.
+url-normalize --strip-credentials --strip-text-fragment < urls.txt > clean.txt
+```
+
+With piped or redirected input, the CLI skips blank lines, including lines
+containing only whitespace or byte order marks. It writes one result per
+successful URL in input order, including duplicates. A successful empty result
+produces a blank output line.
+
+If a line contains an invalid URL or invalid UTF-8, the CLI reports its line
+number on standard error, continues processing and exits with status 1. With no
+URL argument and either an interactive terminal or no input URLs, it prints a
+usage error and exits with status 2.
 
 ```sh
 # Keep selected query parameters.
@@ -512,6 +611,10 @@ url-normalize --keep-empty-components "https://example.com/?#"
 # Remove an anchor, route or text highlight from the URL.
 url-normalize --strip-fragment "https://example.com/article?id=1#intro"
 # Output: https://example.com/article?id=1
+
+# Keep the anchor while removing credentials and the text highlight.
+url-normalize --strip-credentials --strip-text-fragment "https://alice@example.com/article#intro:~:text=hello"
+# Output: https://example.com/article#intro
 
 # Display a readable URL.
 url-normalize -H "https://xn--bcher-kva.de/r%C3%A9sum%C3%A9"

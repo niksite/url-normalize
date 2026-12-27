@@ -13,6 +13,7 @@ import idna
 from ._encoding import force_unicode, has_display_controls
 
 IDNA_DOT_TRANSLATION = str.maketrans("\u3002\uff0e\uff61", "...")
+_SAFE_REG_NAME = re.compile(r"[A-Za-z0-9._~-]*")
 
 
 def _normalize_ip_literal(host: str) -> str:
@@ -30,50 +31,75 @@ def _normalize_ip_literal(host: str) -> str:
     return f"[{address}{separator}{zone}]"
 
 
-def _encode_reg_name(host: str) -> str:
-    """Encode a registered name, preserving the legacy whole-host fallback."""
+def _map_reg_name(host: str) -> str | None:
+    """Map before checking escapes, retaining dots around ignored labels."""
+    if host.isascii():
+        return host.lower()
     parts = host.translate(IDNA_DOT_TRANSLATION).split(".")
     try:
-        encoded = [
-            idna.encode(part, uts46=True).decode("ascii") if part else ""
-            for part in parts
-        ]
+        return ".".join(idna.uts46_remap(part, std3_rules=False) for part in parts)
     except idna.IDNAError:
-        # Keep the legacy IDNA fallback without discarding empty labels.
-        parts = host.lower().translate(IDNA_DOT_TRANSLATION).split(".")
-        encoded = [
-            part.encode("idna").decode("ascii") if part else "" for part in parts
-        ]
+        return None
 
-    return ".".join(encoded)
+
+def _encode_url_label(label: str) -> str:
+    """Validate a mapped label without enforcing the DNS wire length limit."""
+    if not label:
+        return ""
+    # A plain alphanumeric label needs no further checks. idna.ulabel also
+    # enforces a length limit, even on plain ASCII.
+    if label.isascii():
+        if not label.isalnum():
+            idna.ulabel(label)
+        return label
+    idna.check_label(label)
+    return "xn--" + label.encode("punycode").decode("ascii")
+
+
+def _encode_reg_name(host: str, mapped: str | None) -> str:
+    """Encode a registered name, preserving the legacy whole-host fallback."""
+    if mapped is not None:
+        # https://url.spec.whatwg.org/#idna keeps ASCII names as written
+        # apart from case. Unicode input still requires Punycode validation.
+        check_punycode = not host.isascii() and "xn--" in mapped
+        if not check_punycode and _SAFE_REG_NAME.fullmatch(mapped):
+            return mapped
+        with suppress(idna.IDNAError):
+            return ".".join(_encode_url_label(part) for part in mapped.split("."))
+
+    # Legacy IDNA must validate the original input, including ignored labels.
+    parts = host.lower().translate(IDNA_DOT_TRANSLATION).split(".")
+    return ".".join(
+        part.encode("idna").decode("ascii") if part else "" for part in parts
+    )
 
 
 def _decode_host_escapes(host: str) -> str | None:
-    """Decode one layer only when it produces a safe ASCII registered name."""
+    """Decode one safe layer. Leave an empty result for normalize_host to reject."""
     try:
         decoded = unquote(host, errors="strict")
-        encoded = _encode_reg_name(decoded)
+        encoded = _encode_reg_name(decoded, _map_reg_name(decoded))
     except UnicodeError:
         return None
-    if has_display_controls(decoded) or not re.fullmatch(r"[A-Za-z0-9._~-]+", encoded):
+    if has_display_controls(decoded) or not _SAFE_REG_NAME.fullmatch(encoded):
         return None
     return encoded
 
 
 def _encode_escaped_reg_name(host: str) -> str:
     """Recognize host escapes before converting international labels to Punycode."""
-    spelling = host
-    if not host.isascii():
-        # Keep percent signs during UTS #46 mapping. Hosts outside that profile
-        # still go through the existing legacy IDNA fallback.
-        with suppress(idna.IDNAError):
-            spelling = idna.uts46_remap(host, std3_rules=False)
+    mapped = _map_reg_name(host)
+    spelling = host if mapped is None else mapped
     if "%" in spelling:
         decoded = _decode_host_escapes(spelling)
         if decoded is not None:
             return decoded
 
-    encoded = _encode_reg_name(host)
+    encoded = _encode_reg_name(host, mapped)
+    # IDNA can map U+FF3C to a backslash after parsing. Keep it in the host
+    # so a second pass cannot mistake it for the start of the path.
+    if "\\" in encoded and "\\" not in host:
+        return encoded.replace("\\", "%5c")
     # Legacy nameprep can also join an escape. Decode the Unicode spelling
     # before Punycode so its non-ASCII character positions remain correct.
     if "%" in encoded and encoded != spelling:
@@ -83,7 +109,9 @@ def _encode_escaped_reg_name(host: str) -> str:
             decoded = _decode_host_escapes(legacy)
             if decoded is not None:
                 return decoded
-        return _decode_host_escapes(encoded) or encoded
+        decoded = _decode_host_escapes(encoded)
+        if decoded is not None:
+            return decoded
     return encoded
 
 
@@ -101,7 +129,8 @@ def normalize_host(host: str | bytes) -> str:
         string : normalized host data.
 
     Raises:
-        UnicodeError: The host contains display controls or invalid IDNA text.
+        UnicodeError: The host contains display controls or invalid IDNA text,
+            or mapping a name leaves it empty or introduces brackets.
 
     """
     host = force_unicode(host)
@@ -113,6 +142,10 @@ def normalize_host(host: str | bytes) -> str:
     if host.startswith("[") and host.endswith("]"):
         return _normalize_ip_literal(host)
     host = _encode_escaped_reg_name(host)
+    # A nonempty name must not vanish or become IP literal syntax on reparse.
+    if not host or "[" in host or "]" in host:
+        msg = "Invalid URL authority"
+        raise UnicodeError(msg)
     # Preserve repeated trailing dots and the DNS root itself as fixed points.
     if len(host) > 1 and host.endswith(".") and not host.endswith(".."):
         return host[:-1]

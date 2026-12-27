@@ -2,7 +2,7 @@
 
 from typing import assert_type
 
-from url_normalize import url_humanize, url_normalize
+from url_normalize import try_normalize, url_humanize, url_normalize
 
 
 class URLText(str):
@@ -33,6 +33,25 @@ def check_return_types(value: str, optional: str | None, subclass: URLText) -> N
 def check_options(value: str | None) -> None:
     """Keep every keyword available while resolving overloaded return types."""
     assert_type(
+        try_normalize(
+            value,
+            default_scheme="https",
+            default_domain="example.com",
+            filter_params=False,
+            param_allowlist={"example.com": ["a", "b"]},
+            param_denylist="b",
+            remove_tracking_params=True,
+            sort_query=True,
+            collapse_slashes=False,
+            remove_trailing_slash=True,
+            keep_empty_components=True,
+            strip_fragment=True,
+            strip_text_fragment=True,
+            strip_credentials=True,
+        ),
+        str | None,
+    )
+    assert_type(
         url_normalize(
             value,
             default_scheme="https",
@@ -46,6 +65,8 @@ def check_options(value: str | None) -> None:
             remove_trailing_slash=True,
             keep_empty_components=True,
             strip_fragment=True,
+            strip_text_fragment=True,
+            strip_credentials=True,
         ),
         str | None,
     )
@@ -63,6 +84,8 @@ def check_options(value: str | None) -> None:
             remove_trailing_slash=True,
             keep_empty_components=True,
             strip_fragment=True,
+            strip_text_fragment=True,
+            strip_credentials=True,
         ),
         str | None,
     )
@@ -76,3 +99,7 @@ def check_narrowed_input(value: str | None) -> None:
     else:
         assert_type(url_normalize(url=value), str)
         assert_type(url_humanize(url=value), str)
+        result = try_normalize(url=value)
+        assert_type(result, str | None)
+        if result is not None:
+            assert_type(result, str)

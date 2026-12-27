@@ -97,6 +97,45 @@ def test_normalize_host_preserves_empty_labels_in_utf8_bytes():
 @pytest.mark.parametrize(
     ("host", "expected"),
     [
+        ("\u200b.example", ".example"),
+        ("EXAMPLE.\u00ad.org", "example..org"),
+        ("example\u3002\ufeff\uff0eorg", "example..org"),
+        ("example.org.\u200b", "example.org"),
+        ("example.org.\u00ad.\u200b", "example.org.."),
+        ("\u00ad.\u200b", "."),
+        ("faß.\u00ad.org", "xn--fa-hia..org"),
+        ("A" * 64 + ".org", "a" * 64 + ".org"),
+        ("A" * 260 + ".org", "a" * 260 + ".org"),
+        ("A" * 64 + ".faß.de", "a" * 64 + ".xn--fa-hia.de"),
+        ("A" * 260 + ".faß.de", "a" * 260 + ".xn--fa-hia.de"),
+    ],
+)
+def test_url_labels_are_independent_of_dns_length_checks(host, expected):
+    """Use UTS #46 label boundaries even when DNS would reject the name."""
+    assert normalize_host(host) == expected
+    assert normalize_host(host.encode()) == expected
+    assert normalize_host(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "\u200b",
+        "a.\u200c.org",
+        "\u0301example.\u00ad.org",
+        "xn--" + "9" * 64 + ".\u00ad.org",
+        "example.org .\u200b",
+    ],
+)
+def test_url_label_recovery_preserves_invalid_host_checks(host):
+    """Reject vanished hosts, invalid joiners, combining marks and bad ACE labels."""
+    with pytest.raises(UnicodeError):
+        normalize_host(host)
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
         ("пример.рф", "xn--e1afmkfd.xn--p1ai"),
         ("EXAMPLE.COM", "example.com"),
         ("under_score.example", "under_score.example"),

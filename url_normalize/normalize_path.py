@@ -8,13 +8,20 @@ from ._encoding import normalize_component
 from ._schemes import (
     EMPTY_PATH_SCHEMES,
     PATH_NORMALIZATION_SCHEMES,
+    WINDOWS_DRIVE_LETTER,
     looks_like_host_port,
 )
 
 
-def _remove_dot_segments(path: str) -> str:
-    """Resolve RFC 3986 section 5.2.4 dot segments, retaining empty segments."""
+def _remove_dot_segments(path: str, *, check_drive: bool = False) -> tuple[str, str]:
+    """Resolve RFC 3986 section 5.2.4 dot segments, retaining empty segments.
+
+    Return a file drive separately so both parent resolution and trailing
+    slash removal respect its root. A drive can appear at the start or after
+    one leading slash, including after earlier dot segments are resolved.
+    """
     output: list[str] = []
+    drive = ""
     for part in path.split("/"):
         if part == "..":
             if output and output != [""]:
@@ -22,11 +29,20 @@ def _remove_dot_segments(path: str) -> str:
                 if not output:
                     # Removing the first relative segment leaves its next slash.
                     output.append("")
+        elif (
+            check_drive
+            and len(output) <= 1
+            and not any(output)
+            and WINDOWS_DRIVE_LETTER.fullmatch(part)
+        ):
+            drive = f"/{part[0]}:"
+            output = [""]
+            check_drive = False
         elif part != ".":
             output.append(part)
     if path.endswith(("/.", "/..")):
         output.append("")
-    return "/".join(output)
+    return drive, "/".join(output)
 
 
 def _remove_relative_dot_segments(path: str) -> str:
@@ -75,9 +91,12 @@ def normalize_path(
         string : normalized path data.
 
     """
-    # Only perform percent-encoding where it is essential.
-    # Always use uppercase A-through-F characters when percent-encoding.
-    # All portions of the URI must be utf-8 encoded NFC from Unicode strings
+    drive = ""
+    has_drive_marker = scheme == "file" and (":" in path or "|" in path)
+    if has_drive_marker:
+        # Resolve encoded dots while literal C| and escaped C%7C are distinct.
+        path = path.replace("%2e", ".").replace("%2E", ".")
+        drive, path = _remove_dot_segments(path, check_drive=True)
     path = normalize_component(path, "~:/[]@!$&'()*+,;=")
     if looks_like_host_port(scheme, path):
         # Retain an escaped digit to keep an opaque URI distinct from host:port.
@@ -85,12 +104,13 @@ def normalize_path(
     if scheme in PATH_NORMALIZATION_SCHEMES:
         if not scheme and path and not path.startswith("/") and path != "-":
             path = _remove_relative_dot_segments(path)
-        else:
-            path = _remove_dot_segments(path)
+        elif not has_drive_marker:
+            _, path = _remove_dot_segments(path)
         if collapse_slashes:
             path = re.sub(r"/{2,}", "/", path)
         if remove_trailing_slash and path:
             path = path.rstrip("/") or "/"
+        path = drive + path
     if not scheme and path.startswith("//"):
         # Keep a path reference from becoming an authority reference on reparse.
         path = "/." + path

@@ -24,11 +24,12 @@ def invoke_cli(capsys, monkeypatch):
     return invoke
 
 
-def run_cli_subprocess(*args: str) -> subprocess.CompletedProcess[str]:
+def run_cli_subprocess(*args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
     """Run the CLI command with given arguments.
 
     Params:
         *args: Command line arguments to pass to the CLI.
+        stdin: Text to pipe to the CLI, empty by default.
 
     Returns:
         A completed process with stdout, stderr, and return code.
@@ -36,7 +37,12 @@ def run_cli_subprocess(*args: str) -> subprocess.CompletedProcess[str]:
     """
     command = [sys.executable, "-m", "url_normalize.cli", *list(args)]
     return subprocess.run(  # noqa: S603
-        command, capture_output=True, text=True, encoding="utf-8", check=False
+        command,
+        input=stdin,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
     )
 
 
@@ -108,6 +114,10 @@ def test_cli_help() -> None:
     assert "keeping repeated values in their original order" in help_text
     assert "--strip-fragment" in help_text
     assert "Remove the entire fragment and its # delimiter" in help_text
+    assert "--strip-text-fragment" in help_text
+    assert "--strip-credentials" in help_text
+    assert "one URL per line" in help_text
+    assert "--stdin" not in help_text
     assert "charset" not in result.stdout
     assert not result.stderr
 
@@ -182,6 +192,24 @@ def test_cli_error_handling(humanize, capsys, monkeypatch):
         "Error normalizing URL: Port must contain only ASCII digits\n"
     )
     assert not captured.out
+
+
+@pytest.mark.parametrize("humanize", [False, True])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (r"https://one.example\@two.example/", "https://one.example/@two.example/"),
+        (r"file://C:\..\doc", "file:///C:/doc"),
+        (
+            "https://one.example%EF%BC%BC@two.example/",
+            "https://one.example%EF%BC%BC@two.example/",
+        ),
+    ],
+)
+def test_cli_preserves_backslash_boundaries(humanize, value, expected, invoke_cli):
+    """Distinguish literal separators from credential data in both CLI modes."""
+    options = ["--humanize"] if humanize else []
+    assert invoke_cli(*options, value) == expected + "\n"
 
 
 @pytest.mark.parametrize("humanize", [False, True])
@@ -491,7 +519,7 @@ def test_cli_remove_tracking_params(invoke_cli, mode, expected):
     """Remove the preset names without enabling the domain allowlist."""
     value = (
         "https://example.com/?keep=caf%C3%A9"  # codespell:ignore caf
-        "&ttclid=abc&ref=main&srsltid=xyz"
+        "&ttclid=abc&ref=main&srsltid=xyz&%5Fopenstat=a;b;c;d"
     )
     assert invoke_cli(*mode, "--remove-tracking-params", value).strip() == expected
 
@@ -548,12 +576,125 @@ def test_cli_strip_fragment(invoke_cli, mode, expected):
     )
 
 
-def test_cli_no_url() -> None:
-    """Test CLI error when no URL is provided."""
-    result = run_cli_subprocess()
+@pytest.mark.parametrize(
+    "stdin", ["", "\n \t\n", "\ufeff\n\u2003\n", " \ufeff\n", "\ufeff\ufeff\n"]
+)
+def test_cli_no_url(stdin):
+    """Keep the missing-URL error for an empty or blank pipe."""
+    result = run_cli_subprocess(stdin=stdin)
 
-    assert result.returncode != 0
+    assert result.returncode == 2  # noqa: PLR2004 - argparse usage error
     assert "the following arguments are required: url" in result.stderr
+    assert not result.stdout
+
+
+def test_cli_does_not_read_a_terminal(monkeypatch, capsys):
+    """Avoid waiting for input when the URL argument is missing at a prompt."""
+    terminal = StringIO("example.org\n")
+    monkeypatch.setattr(terminal, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdin", terminal)
+    monkeypatch.setattr(sys, "argv", ["url-normalize"])
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+    assert excinfo.value.code == 2  # noqa: PLR2004 - argparse usage error
+    assert terminal.tell() == 0
+    assert "the following arguments are required: url" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected"),
+    [("example.org", "https://example.org/"), ("-", "-"), ("", "")],
+)
+def test_cli_explicit_url_wins_over_stdin(argument, expected, invoke_cli, monkeypatch):
+    """An explicit argument, even an empty string or dash, leaves stdin alone."""
+    stream = StringIO("ignored.example\n")
+    monkeypatch.setattr(sys, "stdin", stream)
+    assert invoke_cli(argument) == f"{expected}\n"
+    assert stream.tell() == 0
+
+
+def test_cli_reads_replacement_text_stream(invoke_cli, monkeypatch):
+    """Read already decoded input without a binary buffer."""
+    monkeypatch.setattr(sys, "stdin", StringIO("example.org/é\n\ufeff\nexample.net/"))
+    assert invoke_cli("-H") == "https://example.org/é\nhttps://example.net/\n"
+
+
+def test_cli_stops_when_reader_closes_pipe(monkeypatch):
+    """Avoid another failed flush at shutdown when piping into tools like head."""
+    output = StringIO()
+
+    def broken_pipe() -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(output, "flush", broken_pipe)
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(sys, "stdin", StringIO("example.com\nexample.org\n"))
+    monkeypatch.setattr(sys, "argv", ["url-normalize"])
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+    assert excinfo.value.code == 1
+    assert output.closed
+    assert sys.stdin.readline() == "example.org\n"
+
+
+@pytest.mark.parametrize("humanize", [False, True])
+def test_cli_strip_options_and_piped_input(humanize, invoke_cli):
+    """Apply the same options to every URL, preserving order and duplicates."""
+    options = [
+        "--strip-credentials",
+        "--strip-text-fragment",
+        "--remove-tracking-params",
+    ]
+    if humanize:
+        options.append("--humanize")
+    value = "https://alice:demo@EXAMPLE.org/é?utm_source=email#intro:~:text=hello"
+    path = "é" if humanize else "%C3%A9"
+    expected = f"https://example.org/{path}#intro\n"
+    assert invoke_cli(*options, value) == expected
+    result = run_cli_subprocess(
+        *options, stdin=f"\ufeff{value}\n\nexample.com/a \n{value}"
+    )
+    assert result.returncode == 0
+    space = " " if humanize else "%20"
+    assert result.stdout == f"{expected}https://example.com/a{space}\n{expected}"
+    assert not result.stderr
+
+
+def test_cli_continues_after_malformed_lines():
+    """Report physical line numbers without echoing credentials or losing results."""
+    result = run_cli_subprocess(
+        "--strip-text-fragment",
+        stdin=(
+            "example.com\n \ufeff\nhttps://user:secret@[bad]/\n"
+            "#:~:text=hello\nhttps://example.org:bad/\nexample.net"
+        ),
+    )
+    assert result.returncode == 1
+    assert result.stdout == "https://example.com/\n\nhttps://example.net/\n"
+    assert result.stderr == (
+        "Error normalizing URL on line 3: Invalid URL authority\n"
+        "Error normalizing URL on line 5: Port must contain only ASCII digits\n"
+    )
+
+
+def test_cli_redirected_file_isolates_invalid_utf8(tmp_path, monkeypatch, capsys):
+    """Read UTF-8 per line even if the stream has a different default encoding."""
+    source = tmp_path / "urls.txt"
+    source.write_bytes(
+        b"example.com/\xc3\xa9\r\n \t\r\nexample.com/\xff\rexample.org\rexample.net"
+    )
+    monkeypatch.setattr(sys, "argv", ["url-normalize", "--humanize"])
+    with source.open(encoding="ascii") as stream:
+        monkeypatch.setattr(sys, "stdin", stream)
+        with pytest.raises(SystemExit) as excinfo:
+            main()
+    assert excinfo.value.code == 1
+    captured = capsys.readouterr()
+    assert (
+        captured.out
+        == "https://example.com/é\nhttps://example.org/\nhttps://example.net/\n"
+    )
+    assert "Error normalizing URL on line 3" in captured.err
 
 
 def test_cli_version_long() -> None:
@@ -639,10 +780,29 @@ def test_humanize_credentials_in_cli(invoke_cli):
     assert invoke_cli("--humanize", value) == (
         "https://usér%40example.net:päss@example.com/\n"
     )
+    assert invoke_cli("-H", "https://user:p[ass\uff3d@example.org/") == (
+        "https://user:p%5Bass%EF%BC%BD@example.org/\n"
+    )
 
 
 @pytest.mark.parametrize("option", [[], ["--humanize"]])
-@pytest.mark.parametrize("authority", ["[::", ":443/example.net/x"])
+def test_cli_repairs_credentials_and_trailing_padding(option, invoke_cli):
+    """Apply credential escaping and outer padding cleanup in either mode."""
+    value = "https://us\uff20er:p[ass@example.org:443\x1b"
+    assert invoke_cli(*option, value) == "https://us%EF%BC%A0er:p%5Bass@example.org/\n"
+
+
+@pytest.mark.parametrize("option", [[], ["--humanize"]])
+def test_cli_recovers_url_host_labels(option, invoke_cli):
+    """Normalize long and ignored labels in both output modes."""
+    raw = "A" * 64 + ".\u200b.org"
+    assert invoke_cli(*option, f"https://{raw}/") == "https://" + "a" * 64 + "..org/\n"
+
+
+@pytest.mark.parametrize("option", [[], ["--humanize"]])
+@pytest.mark.parametrize(
+    "authority", ["[::", ":443/example.net/x", "exam\uff3bple.org"]
+)
 def test_cli_parser_error_omits_authority(option, authority):
     """Keep userinfo out of diagnostics on URL parsing failures."""
     result = run_cli_subprocess(*option, f"https://user:example-password@{authority}")

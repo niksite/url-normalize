@@ -4,7 +4,109 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from url_normalize import url_humanize, url_normalize
+from url_normalize import try_normalize, url_humanize, url_normalize
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://user@example.com", "https://example.com/"),
+        ("https://:pass@example.com", "https://example.com/"),
+        ("//u%40x:p@ss@EXAMPLE.com:8443/a", "https://example.com:8443/a"),
+        ("ftp://user:p%40ss@[2001:DB8::1]/docs", "ftp://[2001:db8::1]/docs"),
+        ("ssh://git@example.com/project", "ssh://example.com/project"),
+        ("mailto:user@example.com", "mailto:user@example.com"),
+        (r"https://one.example\@two.example/", "https://one.example/@two.example/"),
+        (
+            "https://user:p[ass@example.com/@me?token=demo#@section",
+            "https://example.com/@me?token=demo#@section",
+        ),
+    ],
+)
+def test_strip_credentials_only_removes_parsed_userinfo(value, expected):
+    """Keep the destination and non-credential data, including other @ signs."""
+    for transform in (url_normalize, try_normalize, url_humanize):
+        assert transform(value, strip_credentials=True) == expected
+        assert transform(expected, strip_credentials=True) == expected
+
+
+def test_strip_credentials_keeps_domain_filtering_and_host_checks():
+    """Validate the host even when removing credentials from a default domain."""
+    for transform in (url_normalize, try_normalize, url_humanize):
+        assert (
+            transform(
+                "/report?keep=1&drop=2",
+                default_domain="user:p%40ss@EXAMPLE.org:443",
+                strip_credentials=True,
+                param_allowlist={"example.org": "keep"},
+            )
+            == "https://example.org/report?keep=1"
+        )
+        with pytest.raises(ValueError, match="Invalid URL authority"):
+            transform("/report", default_domain="user@[bad]", strip_credentials=True)
+
+    invalid = "https://user:pass@/example.org/report"
+    assert try_normalize(invalid, strip_credentials=True) is None
+    for transform in (url_normalize, url_humanize):
+        with pytest.raises(ValueError, match="Invalid URL authority"):
+            transform(invalid, strip_credentials=True)
+
+
+@pytest.mark.parametrize(
+    ("credentials", "encoded"),
+    [
+        ("user:p[ass", "user:p%5Bass"),
+        ("user:p]ass", "user:p%5Dass"),
+        ("user[team]", "user%5Bteam%5D"),
+        ("user:p[ass@work", "user:p%5Bass%40work"),
+        ("user\uff3bteam", "user%EF%BC%BBteam"),
+        ("user:p[ass\uff3d", "user:p%5Bass%EF%BC%BD"),
+        ("user\ufe47team", "user%EF%B9%87team"),
+        ("user:p\ufe48ass", "user:p%EF%B9%88ass"),
+        ("us\uff20er:p\uff1ass", "us%EF%BC%A0er:p%EF%BC%9Ass"),
+        ("a\uff0fb\uff1fc\uff03d", "a%EF%BC%8Fb%EF%BC%9Fc%EF%BC%83d"),
+        ("one.example\uff3c", "one.example%EF%BC%BC"),
+        ("one.example\ufe68", "one.example%EF%B9%A8"),
+        ("user:p\uff3css", "user:p%EF%BC%BCss"),
+        ("user:p\ufe68ss", "user:p%EF%B9%A8ss"),
+        ("user:\u2100", "user:%E2%84%80"),  # Expands to a/c under NFKC.
+    ],
+)
+def test_raw_credentials_preserve_destination_and_display(credentials, encoded):
+    """Keep brackets and delimiter lookalikes inside the credentials."""
+    value = f"https://{credentials}@EXAMPLE.org:443/a?keep=1&drop=2"
+    expected = f"https://{encoded}@example.org/a?keep=1"
+    for transform in (url_normalize, url_humanize):
+        result = transform(value, param_allowlist={"example.org": "keep"})
+        assert result == expected
+        assert transform(result) == result
+        assert urlsplit(result).hostname == "example.org"
+
+
+def test_raw_credentials_with_scoped_ipv6_default_domain():
+    """Retain the original zone escapes while validating the actual address."""
+    value = "u[p]@[FE80::1%25Eth%2d%30]:443"
+    expected = "https://u%5Bp%5D@[fe80::1%25Eth%2d%30]/a"
+    assert url_normalize("/a", default_domain=value) == expected
+    assert url_humanize(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://u[p]@[bad]/",
+        "https://u[p]@/example.org",
+        "https://u[p]@example.org\uff1a443/",
+        "https://[bad]/user@example.org",
+        "https://[bad]?user@example.org",
+        "https://[bad]#user@example.org",
+        "file://user:p[ass@host/path",
+    ],
+)
+def test_credential_repair_keeps_invalid_authorities_rejected(value):
+    """Only isolate credentials before the host in an eligible authority."""
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        url_normalize(value)
 
 
 @pytest.mark.parametrize(

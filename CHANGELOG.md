@@ -7,14 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-26
+
+### Upgrade notes
+
+The [URL parsing fixes](README.md#hostname-boundaries) in 4.1 can change which host a URL points to and which domain filters apply. If you use normalized URLs as cache keys, recompute affected keys from the original URLs. Use `%5C` for a literal backslash in a username, password or path segment.
+
+`url_normalize()` and `url_humanize()` now raise `ValueError` for some malformed URLs that 4.0 accepted. Use [`try_normalize()`](README.md#handling-malformed-urls) to get `None` for these inputs. The CLI reports errors and exits with status 1 after processing any remaining lines.
+
+### Added
+
+- [`try_normalize()`](README.md#handling-malformed-urls) accepts the same options as `url_normalize()` and returns `None` for malformed URLs. Successful results, including `""`, are unchanged. Configuration errors still raise.
+- [`strip_credentials=True`](README.md#credential-removal) or `--strip-credentials` removes the username and password from the URL authority. Secrets elsewhere in the URL remain.
+- [`strip_text_fragment=True`](README.md#fragment-removal) or `--strip-text-fragment` removes text highlights while keeping anchors and other fragment directives. Both new options are off by default.
+- Without a URL argument, the [CLI](README.md#command-line-usage) reads one
+  UTF-8 URL per line from a pipe or redirected file. It skips blank lines,
+  including those with byte order marks. It reports invalid lines by number,
+  continues with the remaining URLs and exits with status 1 if any line failed.
+
 ### Changed
 
-- **BREAKING:** Both Python APIs now raise `ValueError` for HTTP, HTTPS, FTP, FTPS, WS and WSS URLs with a missing or blank host, such as `https://:443/example.net/x`. The CLI exits with status 1. This prevents a path segment from becoming the host when the result is parsed again.
 - Repair missing or extra slashes before WebSocket hosts. For example, `wss:///example.com/chat` now becomes `wss://example.com/chat`, so domain filters apply to `example.com`.
+- The opt-in tracking preset (`remove_tracking_params=True` or `--remove-tracking-params`) now also removes `ymclid`, `ysclid`, `yzclid`, `yqrid`, `_openstat`, `mc_tc`, `mtm_cpn` and `mtm_clid`. This can change cache keys for callers using the preset.
 
 ### Fixed
 
+- Reject HTTP, HTTPS, FTP, FTPS, WS and WSS URLs with a missing or blank host. Previously, normalizing `https://:443/example.net/x` produced `https:///example.net/x`, which a browser could interpret as a request to `example.net`.
+- Treat literal backslashes as slashes before the query or fragment in HTTP, HTTPS, FTP, WS, WSS and file URLs. For example, `https://one.example\@two.example/` now normalizes to `https://one.example/@two.example/`, keeping `one.example` as the host.
+- Reject hostnames that become empty or acquire literal brackets during Unicode mapping. For example, `https://exam［ple.org/` previously normalized to `https://exam[ple.org/`, which `url_humanize()` could not parse.
+- Accept long ASCII and internationalized hostname labels and preserve the dots around ignored Unicode characters. For example, `https://example.%E2%80%8B.org/` now becomes `https://example..org/`. This can change domain filtering and stored keys for escaped hostnames.
+- Preserve Windows drives in file URLs. `file://C:\Dir\File` becomes `file:///C:/Dir/File` with an empty host, so server-specific filters no longer apply. Parent segments stop at the drive root, keeping paths on different drives distinct. The root keeps its slash even with `remove_trailing_slash=True`.
+- Accept square brackets and Unicode delimiter lookalikes in usernames and
+  passwords. The library and CLI keep them escaped, including characters that
+  fold to a backslash or square bracket. For example,
+  `https://user:p[ass@example.org/` becomes `https://user:p%5Bass@example.org/`.
+- Ignore trailing C0 controls and spaces when the URL ends at a host or port. For example, `"https://example.org:443\x00"` now becomes `https://example.org/`. Trailing path, query and fragment data is preserved.
 - Normalize `///example.com/a` to `https://example.com/a` in one pass so domain filters see the host immediately. This also applies when the default scheme is HTTP, FTP, FTPS, WS or WSS. [#48](https://github.com/niksite/url-normalize/issues/48)
+- Ignore a leading byte order mark (`U+FEFF`) so a URL read from a file keeps its intended host. For example, `"\ufeffhttps://example.org/x"` now normalizes to `https://example.org/x` instead of `https://https/example.org/x`.
 
 ## [4.0.0] - 2026-11-18
 

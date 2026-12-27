@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from functools import partial
 from typing import TYPE_CHECKING, overload
 from urllib.parse import unquote
@@ -14,7 +15,7 @@ from .normalize_fragment import FRAGMENT_ASCII_ESCAPE_RE
 from .normalize_query import process_query_param
 from .normalize_scheme import DEFAULT_SCHEME
 from .param_filter import _ParamRules  # noqa: TC001 - resolve runtime annotations
-from .url_normalize import url_normalize
+from .url_normalize import try_normalize, url_normalize
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -52,14 +53,8 @@ def _replace_if_round_trips(
     **changes: Unpack[_DisplayChanges],
 ) -> URL:
     candidate = url._replace(**changes)
-    if candidate == url:
-        return url
-    try:
-        if normalize(reconstruct_url(candidate)) == normalized:
-            return candidate
-    except ValueError:
-        # Invalid candidate syntax or Unicode must not reject the original URL.
-        return url
+    if candidate != url and normalize(reconstruct_url(candidate)) == normalized:
+        return candidate
     return url
 
 
@@ -90,6 +85,17 @@ def _humanize_reserved_text(value: str) -> str:
     )
 
 
+def _humanize_userinfo(value: str) -> str:
+    """Keep Unicode lookalikes of authority delimiters escaped for display."""
+    readable = _humanize_reserved_text(value)
+    if not readable.isascii():
+        data = readable.removesuffix("@").replace(":", "")
+        folded = unicodedata.normalize("NFKC", data)
+        if any(char in folded for char in "/\\?#@:[]"):
+            return value
+    return readable
+
+
 def _humanize_query_part(part: str) -> str:
     """Keep each readable spelling only if it preserves the encoded field."""
     readable = _humanize_reserved_text(part)
@@ -118,6 +124,7 @@ def url_humanize(
     *,
     default_scheme: str = DEFAULT_SCHEME,
     default_domain: str | None = None,
+    strip_credentials: bool = False,
     filter_params: bool = False,
     param_allowlist: _ParamRules | None = None,
     param_denylist: _ParamRules | None = None,
@@ -127,6 +134,7 @@ def url_humanize(
     remove_trailing_slash: bool = False,
     keep_empty_components: bool = False,
     strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
 ) -> str: ...
 
 
@@ -136,6 +144,7 @@ def url_humanize(
     *,
     default_scheme: str = DEFAULT_SCHEME,
     default_domain: str | None = None,
+    strip_credentials: bool = False,
     filter_params: bool = False,
     param_allowlist: _ParamRules | None = None,
     param_denylist: _ParamRules | None = None,
@@ -145,6 +154,7 @@ def url_humanize(
     remove_trailing_slash: bool = False,
     keep_empty_components: bool = False,
     strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
 ) -> None: ...
 
 
@@ -153,6 +163,7 @@ def url_humanize(  # noqa: PLR0913
     *,
     default_scheme: str = DEFAULT_SCHEME,
     default_domain: str | None = None,
+    strip_credentials: bool = False,
     filter_params: bool = False,
     param_allowlist: _ParamRules | None = None,
     param_denylist: _ParamRules | None = None,
@@ -162,6 +173,7 @@ def url_humanize(  # noqa: PLR0913
     remove_trailing_slash: bool = False,
     keep_empty_components: bool = False,
     strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
 ) -> str | None:
     """Return a human-readable URL representation when it is safe.
 
@@ -189,6 +201,9 @@ def url_humanize(  # noqa: PLR0913
     Set sort_query=True to sort by normalized, percent-encoded keys after
     filtering, preserving equal-key order and value separators. Disabled by
     default; displayed names retain the same order as normalized names.
+    Set strip_credentials=True to remove the username and password before display.
+    Set strip_text_fragment=True to remove text highlights while keeping anchors
+    and other fragment directives. Both options are disabled by default.
     Set strip_fragment=True to remove the entire fragment and its delimiter
     before display decoding. Disabled by default; overrides keep_empty_components
     for the fragment only.
@@ -197,6 +212,7 @@ def url_humanize(  # noqa: PLR0913
         url,
         default_scheme=default_scheme,
         default_domain=default_domain,
+        strip_credentials=strip_credentials,
         filter_params=filter_params,
         param_allowlist=param_allowlist,
         param_denylist=param_denylist,
@@ -206,12 +222,13 @@ def url_humanize(  # noqa: PLR0913
         remove_trailing_slash=remove_trailing_slash,
         keep_empty_components=keep_empty_components,
         strip_fragment=strip_fragment,
+        strip_text_fragment=strip_text_fragment,
     )
     if not normalized:
         return normalized
 
     normalize_candidate = partial(
-        url_normalize,
+        try_normalize,
         sort_query=sort_query,
         collapse_slashes=collapse_slashes,
         remove_trailing_slash=remove_trailing_slash,
@@ -226,7 +243,7 @@ def url_humanize(  # noqa: PLR0913
     )
 
     for component, humanize in (
-        ("userinfo", _humanize_reserved_text),
+        ("userinfo", _humanize_userinfo),
         ("path", _safe_unquote),
     ):
         value = getattr(url_elements, component)

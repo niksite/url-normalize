@@ -155,7 +155,7 @@ def test_scheme_detection_ignores_parser_control_characters(control, value, expe
     assert url_normalize(value, default_domain="default.example") == expected
 
 
-@pytest.mark.parametrize("prefix", ["\x00", "\x1f", "\x00\u00a0\x01 "])
+@pytest.mark.parametrize("prefix", ["\x00", "\x1f", "\x00\u00a0\x01 ", " \ufeff\t"])
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

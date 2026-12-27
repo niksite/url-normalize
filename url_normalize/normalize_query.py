@@ -62,6 +62,25 @@ def normalize_query(  # noqa: PLR0913
     if not query:
         return ""
 
+    allowed, denied = resolve_query_rules(
+        host,
+        filter_params=filter_params,
+        param_allowlist=param_allowlist,
+        param_denylist=param_denylist,
+        remove_tracking_params=remove_tracking_params,
+    )
+    return normalize_query_fields(query, allowed, denied, sort_query=sort_query)
+
+
+def resolve_query_rules(
+    host: str | None,
+    *,
+    filter_params: bool,
+    param_allowlist: _ParamRules | None,
+    param_denylist: _ParamRules | None,
+    remove_tracking_params: bool,
+) -> tuple[set[str] | None, set[str]]:
+    """Resolve caller-supplied rules separately from processing URL data."""
     allowed_params = (
         {
             process_query_param(param)
@@ -75,6 +94,17 @@ def normalize_query(  # noqa: PLR0913
     }
     if remove_tracking_params:
         denied_params.update(TRACKING_PARAMS)
+    return allowed_params, denied_params
+
+
+def normalize_query_fields(
+    query: str,
+    allowed_params: set[str] | None,
+    denied_params: set[str],
+    *,
+    sort_query: bool,
+) -> str:
+    """Apply resolved rules and encode the retained query fields."""
     processed = []
     for param in query.split("&"):
         if not param:

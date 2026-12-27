@@ -19,15 +19,19 @@ DEFAULT_PORT = {
 # Repair authority slashes and require a host for these schemes.
 AUTHORITY_SCHEMES = frozenset({"http", "https", "ftp", "ftps", "ws", "wss"})
 
-# An empty scheme allows path references; document-relative paths retain parents.
-PATH_NORMALIZATION_SCHEMES = frozenset(
-    {"", "http", "https", "ftp", "file", "ws", "wss"}
-)
-EMPTY_PATH_SCHEMES = frozenset({"http", "https", "ftp", "file", "ws", "wss"})
+# https://url.spec.whatwg.org/#special-scheme
+SPECIAL_SCHEMES = frozenset({"http", "https", "ftp", "file", "ws", "wss"})
+PATH_NORMALIZATION_SCHEMES = SPECIAL_SCHEMES | {""}
+EMPTY_PATH_SCHEMES = SPECIAL_SCHEMES
+
+# https://url.spec.whatwg.org/#windows-drive-letter
+WINDOWS_DRIVE_LETTER = re.compile(r"[A-Za-z][:|]")
 
 
-def looks_like_host_port(scheme: str, rest: str) -> bool:
+def looks_like_host_port(scheme: str, rest: str, default_scheme: str = "") -> bool:
     """Identify a bare dotted host or localhost followed by a decimal port."""
-    return ("." in scheme or scheme.lower() == "localhost") and bool(
-        re.match(r"[0-9]+\s*(?:[/?#]|$)", rest)
-    )
+    if "." not in scheme and scheme.lower() != "localhost":
+        return False
+    if default_scheme in SPECIAL_SCHEMES:
+        rest = rest.partition("\\")[0]
+    return bool(re.match(r"[0-9]+\s*(?:[/?#]|$)", rest))

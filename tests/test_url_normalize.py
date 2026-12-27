@@ -27,6 +27,37 @@ def test_public_api_rejects_host_display_controls(transform, host):
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://EXAMPLE.org\x00", "https://example.org/"),
+        ("https://example.org:443\x00 \x1b", "https://example.org/"),
+        ("//[::1]\x00", "https://[::1]/"),
+        ("example.org:443\x00", "https://example.org/"),
+        ("localhost:8080\x1b", "https://localhost:8080/"),
+        ("https://example.org/a\x00", "https://example.org/a%00"),
+        ("https://example.org/?q=x\x00", "https://example.org/?q=x%00"),
+        ("https://example.org/#end\x00", "https://example.org/#end%00"),
+        ("https://example.org%00", "https://example.org%00/"),
+        ("mailto:user@example.org\x00", "mailto:user@example.org%00"),
+    ],
+)
+def test_trailing_control_padding_only_at_end_of_authority(transform, value, expected):
+    """Clean outer padding without deleting component data or encoded bytes."""
+    assert transform(value) == expected
+    assert transform(expected) == expected
+
+
+@pytest.mark.parametrize("suffix", ["/path", "?", "#"])
+def test_control_before_a_component_delimiter_is_internal(suffix):
+    """Even an empty query or fragment ends the authority before the input ends."""
+    with pytest.raises(UnicodeError, match="Host must not contain display controls"):
+        url_normalize(f"https://example.org\x00{suffix}")
+    with pytest.raises(ValueError, match="Port must contain only ASCII digits"):
+        url_normalize(f"https://example.org:443\x00{suffix}")
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize(
     "value",
     [
         "https://:443/example.net/x",
@@ -53,11 +84,95 @@ def test_public_api_rejects_missing_host(transform, value):
 
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
-@pytest.mark.parametrize("domain", [":443", "\t", "\r\n", "/"])
+@pytest.mark.parametrize("domain", [":443", "\t", "\r\n", "/", "\\"])
 def test_public_api_rejects_missing_default_domain_host(transform, domain):
     """A missing default host must not promote the first path segment."""
     with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
         transform("/example.net/x", default_domain=domain)
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize("scheme", ["http", "https", "ftp", "ws", "wss"])
+def test_backslash_ends_authority_before_domain_filtering(transform, scheme):
+    """Use the browser's host even when the path looks like credentials."""
+    # Adapted from the WHATWG URL tests for a backslash before an @ sign.
+    # https://github.com/web-platform-tests/wpt/commit/07dce46b2e
+    value = rf"{scheme}://one.example\@two.example/?left=1&right=2"
+    rules = {"one.example": "left", "two.example": "right"}
+    expected = f"{scheme}://one.example/@two.example/?left=1"
+    assert transform(value, param_allowlist=rules) == expected
+    assert transform(expected, param_allowlist=rules) == expected
+    escaped = value.replace("\\", "%5C")
+    assert transform(escaped, param_allowlist=rules) == (
+        f"{scheme}://one.example%5C@two.example/?right=2"
+    )
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize(
+    ("value", "options", "expected"),
+    [
+        (r"HTTPS:\\Example.org:443\Dir", {}, "https://example.org/Dir"),
+        (
+            r"http:/\example.org\dir",
+            {"default_scheme": "unix"},
+            "http://example.org/dir",
+        ),
+        (r"example.org:443\Dir", {}, "https://example.org/Dir"),
+        (r"localhost:8000\Dir", {}, "https://localhost:8000/Dir"),
+        (r"\\example.org\chat", {"default_scheme": " WSS: "}, "wss://example.org/chat"),
+        (
+            r"/\other.example\x",
+            {"default_domain": "base.example"},
+            "https://other.example/x",
+        ),
+        (
+            r"\img\logo",
+            {"default_domain": "base.example"},
+            "https://base.example/img/logo",
+        ),
+        (
+            "/x",
+            {"default_domain": r"one.example\@two.example"},
+            "https://one.example/@two.example/x",
+        ),
+        (r"..\images\logo.png", {}, "../images/logo.png"),
+        (r"file:///C:\Dir\File", {}, "file:///C:/Dir/File"),
+        (r"file:/\D:\Dir\File", {}, "file:///D:/Dir/File"),
+        (r"\\d:\Dir\File", {"default_scheme": "file"}, "file:///d:/Dir/File"),
+        (r"file:\\C|\Dir\File", {}, "file:///C:/Dir/File"),
+        (r"file:\\server\share\doc", {}, "file://server/share/doc"),
+        (
+            r"ftps://one.example\@two.example/a\b",
+            {},
+            "ftps://one.example%5C@two.example/a%5Cb",
+        ),
+        (r"unix:///tmp/a\b", {}, "unix:///tmp/a%5Cb"),
+        (r"mailto:a\b", {}, "mailto:a%5Cb"),
+        (
+            r"//example.org/a\b",
+            {"default_scheme": "custom"},
+            "custom://example.org/a%5Cb",
+        ),
+    ],
+)
+def test_backslash_repair_uses_effective_scheme(transform, value, options, expected):
+    """Repair separators before classifying references or adding a domain."""
+    assert transform(value, **options) == expected
+    assert transform(expected, **options) == expected
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+def test_file_drive_is_distinct_from_a_single_letter_server(transform):
+    """Move a drive into the path before selecting host-specific query rules."""
+    rules = {"c": "server"}
+    suffix = "?local=0&server=1#part"
+    local = "file:///C:/Dir/File#part"
+    server = "file://c/Dir/File?server=1#part"
+    assert transform(r"file://C:\Dir\File" + suffix, param_allowlist=rules) == local
+    assert transform("file://c/Dir/File" + suffix, param_allowlist=rules) == server
+    assert transform(local, param_allowlist=rules) == local
+    assert transform(server, param_allowlist=rules) == server
 
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
@@ -79,8 +194,10 @@ def test_public_api_preserves_readable_ipv6_zone_text(transform):
     [
         ("/a&", "/a&"),
         ("/a ", "/a%20"),
+        ("/a\ufeff", "/a%EF%BB%BF"),
         ("/?q=why?", "/?q=why?"),
         ("/?q=x ", "/?q=x%20"),
+        ("/?q=x\ufeff", "/?q=x%EF%BB%BF"),
         ("/#part&", "/#part&"),
         ("/#part?", "/#part?"),
         ("/#part ", "/#part%20"),
@@ -197,6 +314,8 @@ def test_public_api_normalizes_scheme_specific_ports(transform, value, expected)
     "value",
     [
         "http://example.com:abc/",
+        "https://user:p[ass@example.org:abc/",
+        r"https://user:pa\ss@example.org/",
         "http://EXAMPLE.COM:\uff18\uff10/",
         "http://[::1]:²/",
         "https://User:PaSS@EXAMPLE.COM:٠٤٤٣/path?b=2&a=1#end",
@@ -390,6 +509,68 @@ def test_public_api_preserves_empty_labels_in_default_domain(transform):
         transform("/path", default_domain="a..example.com")
         == "https://a..example.com/path"
     )
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("example.\u200b.org", "example..org"),
+        ("example.%C2%AD.org", "example..org"),
+        ("a.\u00ad._service.org", "a.._service.org"),
+        ("a.%C2%AD._service.org", "a.._service.org"),
+        ("A" * 64 + ".org", "a" * 64 + ".org"),
+        ("%41" * 64 + ".org", "a" * 64 + ".org"),
+        ("XN--" + "9" * 64 + ".org", "xn--" + "9" * 64 + ".org"),
+        ("xn%2D%2D" + "9" * 64 + ".org", "xn--" + "9" * 64 + ".org"),
+    ],
+)
+def test_recovered_host_matches_only_its_own_domain_rules(transform, raw, canonical):
+    """Use the same host for default domains, filters, display and a second pass."""
+    path = "/doc?keep=1&drop=2"
+    expected = f"https://{canonical}/doc?keep=1"
+    rules = {"example.org": "drop", canonical: "keep"}
+    assert transform(f"https://{raw}{path}", param_allowlist=rules) == expected
+    assert transform(path, default_domain=raw, param_allowlist=rules) == expected
+    assert (
+        transform(f"https://{canonical}{path}", param_denylist={raw: "drop"})
+        == expected
+    )
+    assert transform(expected, param_allowlist={raw: "keep"}) == expected
+
+
+def test_long_international_label_round_trips():
+    """Keep a validated Punycode label even when its ASCII form exceeds 63 bytes."""
+    # UTS #46 IdnaTestV2 boundary case. The resulting A-label is 64 bytes.
+    unicode_label = "1234567890ä1234567890123456789012345678901234567890123456"
+    ascii_label = "xn--12345678901234567890123456789012345678901234567890123456-fxe"
+    display = f"https://{unicode_label}.org/doc"
+    normalized = f"https://{ascii_label}.org/doc"
+    assert url_normalize(display) == normalized
+    assert url_normalize(normalized) == normalized
+    assert url_humanize(normalized) == display
+    assert url_humanize(display) == display
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize(
+    "host", ["exam\uff3bple.org", "bü\uff3dcher.org", "\uff3b::1\uff3d"]
+)
+def test_mapped_brackets_cannot_create_host_syntax(transform, host):
+    """Reject brackets introduced by IDNA without exposing the authority."""
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        transform(f"https://user:secret@{host}/doc")
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        transform("/doc", default_domain=host)
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+@pytest.mark.parametrize("scheme", ["https", "ws", "wss", "file"])
+@pytest.mark.parametrize("host", ["\u200b", "%C2%AD"])
+def test_ignored_only_hostname_cannot_disappear(transform, scheme, host):
+    """An explicit host cannot disappear into a local file or a path segment."""
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        transform(f"{scheme}://{host}/example.net/doc")
 
 
 def test_host_label_preservation_allows_unicode_humanization():
@@ -620,6 +801,8 @@ def test_escaped_host_matches_domain_rules(encoded, canonical):
         ("ré%7\u200c3umé.fr", "xn--rsum-bpad.fr"),
         ("b\uff05C3\uff05BCcher.de", "xn--bcher-kva.de"),
         ("faß.\uff0565xample.de", "xn--fa-hia.example.de"),
+        ("one.example\uff3cDir", "one.example%5cdir"),
+        ("one.example\ufe68Dir", "one.example%5cdir"),
     ],
 )
 def test_mapped_host_escapes_reach_canonical_domain(host, canonical):
@@ -684,6 +867,16 @@ def test_numeric_opaque_path_retains_scheme(scheme, raw, escaped):
 
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+def test_leading_bom_preserves_destination_and_domain_filter(transform):
+    """Recognize the scheme even when a file starts with a byte order mark."""
+    value = "\ufeffhttps://example.org/x?id=1&ref=mail"
+    assert transform(value, param_allowlist={"example.org": "id"}) == (
+        "https://example.org/x?id=1"
+    )
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
 def test_blank_inputs_skip_scheme_validation(transform):
     """Treat inputs emptied by cleanup like the empty string."""
     assert transform(" \t", default_scheme="https::") == ""
+    assert transform(" \ufeff\t", default_scheme="https::") == ""

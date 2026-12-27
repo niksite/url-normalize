@@ -8,6 +8,16 @@ from urllib.parse import quote
 import pytest
 
 import url_normalize as package
+from url_normalize.url_normalize import _normalize_url
+
+
+@pytest.fixture
+def normalization_spy():
+    """Count both strict input normalization and optional display checks."""
+    with patch(
+        "url_normalize.url_normalize._normalize_url", wraps=_normalize_url
+    ) as spy:
+        yield spy
 
 
 @pytest.mark.parametrize(
@@ -48,38 +58,34 @@ def test_url_humanize_preserves_empty_values(value: str | None) -> None:
 
 
 @pytest.mark.parametrize("param_count", [0, 25, 200])
-def test_url_humanize_readable_url_needs_one_normalization(param_count):
+def test_url_humanize_readable_url_needs_one_normalization(
+    param_count, normalization_spy
+):
     """Keep whole-URL normalization cost constant for already-readable queries."""
     value = "https://example.com/path"
     if param_count:
         value += "?" + "&".join(f"key{i}=value{i}" for i in range(param_count))
 
-    with patch(
-        "url_normalize.url_humanize.url_normalize", wraps=package.url_normalize
-    ) as normalize:
-        assert package.url_humanize(value) == value
-
-    assert normalize.call_count == 1
+    assert package.url_humanize(value) == value
+    assert normalization_spy.call_count == 1
 
 
-def test_url_humanize_only_rechecks_changed_query_values():
+def test_url_humanize_only_rechecks_changed_query_values(normalization_spy):
     """Validate a decoded value without rechecking every unchanged field."""
     expected_normalizations = 2  # Initial normalization and one round trip.
     query = "&".join(f"key{i}=value{i}" for i in range(100))
     value = f"https://example.com/path?{query}&title=%C3%A9"
     expected = f"https://example.com/path?{query}&title=é"
 
-    with patch(
-        "url_normalize.url_humanize.url_normalize", wraps=package.url_normalize
-    ) as normalize:
-        assert package.url_humanize(value) == expected
-
-    assert normalize.call_count == expected_normalizations
+    assert package.url_humanize(value) == expected
+    assert normalization_spy.call_count == expected_normalizations
 
 
 @pytest.mark.parametrize("param_count", [2, 100])
 @pytest.mark.parametrize("prefix", ["", "keep=%2541&"])
-def test_url_humanize_checks_readable_query_changes_together(param_count, prefix):
+def test_url_humanize_checks_readable_query_changes_together(
+    param_count, prefix, normalization_spy
+):
     """Bound whole-URL work as the number of decodable keys and values grows."""
     value = f"https://example.com/search?{prefix}" + "&".join(
         f"%C3%A9{i}=%E4%B8%AD" for i in range(param_count)
@@ -88,12 +94,8 @@ def test_url_humanize_checks_readable_query_changes_together(param_count, prefix
         f"é{i}=中" for i in range(param_count)
     )
     max_normalizations = 2  # Initial normalization plus one combined round trip.
-    with patch(
-        "url_normalize.url_humanize.url_normalize", wraps=package.url_normalize
-    ) as normalize:
-        assert package.url_humanize(value) == expected
-
-    assert normalize.call_count <= max_normalizations
+    assert package.url_humanize(value) == expected
+    assert normalization_spy.call_count <= max_normalizations
 
 
 @pytest.mark.parametrize(
@@ -226,6 +228,13 @@ def test_url_humanize_skips_failed_round_trip() -> None:
     assert package.url_humanize(value) == value
 
 
+def test_url_humanize_keeps_path_that_would_expose_an_invalid_port():
+    """Decoding the first escape would create a network-path reference."""
+    value = "/%2Fexample.org:abc/path"
+    assert package.url_humanize(value) == value
+    assert package.url_humanize(f"{value}?title=%C3%A9#%C3%A9") == f"{value}?title=é#é"
+
+
 @pytest.mark.parametrize(
     "userinfo",
     [
@@ -238,7 +247,7 @@ def test_url_humanize_skips_failed_round_trip() -> None:
     ],
 )
 def test_url_humanize_keeps_escaped_authority_syntax(userinfo):
-    """Keep bracket escapes and reject Unicode decodes that break authority parsing."""
+    """Keep brackets and Unicode delimiter lookalikes escaped in credentials."""
     value = f"https://{userinfo}@example.com/"
     assert package.url_humanize(value) == value
     assert package.url_normalize(package.url_humanize(value)) == value

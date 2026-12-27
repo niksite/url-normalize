@@ -11,16 +11,16 @@ from __future__ import annotations
 from typing import overload
 
 from ._schemes import AUTHORITY_SCHEMES
-from ._url import cleanup_url_input, deconstruct_url, reconstruct_url
+from ._url import URL, cleanup_url_input, deconstruct_url, reconstruct_url
 from .normalize_fragment import normalize_fragment
 from .normalize_host import normalize_host
 from .normalize_path import normalize_path
 from .normalize_port import normalize_port
-from .normalize_query import normalize_query
+from .normalize_query import normalize_query_fields, resolve_query_rules
 from .normalize_scheme import DEFAULT_SCHEME, normalize_scheme
 from .normalize_userinfo import normalize_userinfo
 from .param_filter import _ParamRules  # noqa: TC001 - resolve runtime annotations
-from .provide_url_scheme import provide_url_scheme
+from .provide_url_scheme import resolve_url
 
 
 @overload
@@ -29,6 +29,7 @@ def url_normalize(
     *,
     default_scheme: str = DEFAULT_SCHEME,
     default_domain: str | None = None,
+    strip_credentials: bool = False,
     filter_params: bool = False,
     param_allowlist: _ParamRules | None = None,
     param_denylist: _ParamRules | None = None,
@@ -38,6 +39,7 @@ def url_normalize(
     remove_trailing_slash: bool = False,
     keep_empty_components: bool = False,
     strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
 ) -> str: ...
 
 
@@ -47,6 +49,7 @@ def url_normalize(
     *,
     default_scheme: str = DEFAULT_SCHEME,
     default_domain: str | None = None,
+    strip_credentials: bool = False,
     filter_params: bool = False,
     param_allowlist: _ParamRules | None = None,
     param_denylist: _ParamRules | None = None,
@@ -56,6 +59,7 @@ def url_normalize(
     remove_trailing_slash: bool = False,
     keep_empty_components: bool = False,
     strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
 ) -> None: ...
 
 
@@ -64,6 +68,7 @@ def url_normalize(  # noqa: PLR0913
     *,  # Force keyword-only arguments
     default_scheme: str = DEFAULT_SCHEME,
     default_domain: str | None = None,
+    strip_credentials: bool = False,
     filter_params: bool = False,
     param_allowlist: _ParamRules | None = None,
     param_denylist: _ParamRules | None = None,
@@ -73,6 +78,7 @@ def url_normalize(  # noqa: PLR0913
     remove_trailing_slash: bool = False,
     keep_empty_components: bool = False,
     strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
 ) -> str | None:
     """URI normalization routine.
 
@@ -93,6 +99,9 @@ def url_normalize(  # noqa: PLR0913
             accepts surrounding whitespace and an optional trailing colon
         default_domain : str | None : optional
             Default domain to use for absolute paths (starting with '/')
+        strip_credentials : bool : optional
+            Remove the username and password from the authority (False by default).
+            This leaves secrets in other components untouched.
         filter_params : bool : optional
             Enable built-in allowlist filtering when no custom rule is supplied
             (False by default)
@@ -124,6 +133,9 @@ def url_normalize(  # noqa: PLR0913
         strip_fragment : bool : optional
             Remove the entire fragment and its delimiter (False by default),
             overriding keep_empty_components for the fragment only
+        strip_text_fragment : bool : optional
+            Remove text highlights while keeping anchors and other fragment
+            directives (False by default). strip_fragment takes precedence.
 
     Returns:
         str | None : a normalized url
@@ -135,44 +147,161 @@ def url_normalize(  # noqa: PLR0913
             ValueError for malformed input.
 
     """
+    return _normalize_url(
+        url,
+        raise_on_error=True,
+        default_scheme=default_scheme,
+        default_domain=default_domain,
+        strip_credentials=strip_credentials,
+        filter_params=filter_params,
+        param_allowlist=param_allowlist,
+        param_denylist=param_denylist,
+        remove_tracking_params=remove_tracking_params,
+        sort_query=sort_query,
+        collapse_slashes=collapse_slashes,
+        remove_trailing_slash=remove_trailing_slash,
+        keep_empty_components=keep_empty_components,
+        strip_fragment=strip_fragment,
+        strip_text_fragment=strip_text_fragment,
+    )
+
+
+def _parse_url(url: str, *, strip_credentials: bool) -> URL:
+    """Normalize the host before choosing domain-specific filters."""
+    parts = deconstruct_url(url)
+    host = normalize_host(parts.host)
+    # Dropping a port or userinfo could otherwise turn the path into a host.
+    if parts.scheme in AUTHORITY_SCHEMES and not host.strip():
+        msg = "Invalid URL authority"
+        raise ValueError(msg)
+    return parts._replace(
+        scheme=normalize_scheme(parts.scheme),
+        host=host,
+        userinfo="" if strip_credentials else normalize_userinfo(parts.userinfo),
+    )
+
+
+def _normalize_url(  # noqa: PLR0913
+    url: str | None,
+    *,
+    raise_on_error: bool,
+    default_scheme: str,
+    default_domain: str | None,
+    strip_credentials: bool,
+    filter_params: bool,
+    param_allowlist: _ParamRules | None,
+    param_denylist: _ParamRules | None,
+    remove_tracking_params: bool,
+    sort_query: bool,
+    collapse_slashes: bool,
+    remove_trailing_slash: bool,
+    keep_empty_components: bool,
+    strip_fragment: bool,
+    strip_text_fragment: bool,
+) -> str | None:
+    """Share normalization while limiting error recovery to URL data."""
     if url is not None:
         url = cleanup_url_input(url)
     if not url:
         return url
-    url = provide_url_scheme(url, default_scheme, default_domain)
-    url_elements = deconstruct_url(url)
-    url_elements = url_elements._replace(host=normalize_host(url_elements.host))
-    # Dropping a port or userinfo could otherwise turn the path into a host.
-    if url_elements.scheme in AUTHORITY_SCHEMES and not url_elements.host.strip():
-        msg = "Invalid URL authority"
-        raise ValueError(msg)
-    url_elements = url_elements._replace(
-        scheme=normalize_scheme(url_elements.scheme),
-        userinfo=normalize_userinfo(url_elements.userinfo),
-        query=normalize_query(
-            url_elements.query,
-            host=url_elements.host,
+    url, used_default_domain = resolve_url(url, default_scheme, default_domain)
+    try:
+        parts = _parse_url(url, strip_credentials=strip_credentials)
+    except ValueError:
+        if raise_on_error or used_default_domain:
+            raise
+        return None
+
+    # Rule lookup and encoding may raise errors unrelated to the input URL.
+    rules = None
+    if parts.query:
+        rules = resolve_query_rules(
+            parts.host,
             filter_params=filter_params,
             param_allowlist=param_allowlist,
             param_denylist=param_denylist,
             remove_tracking_params=remove_tracking_params,
-            sort_query=sort_query,
-        ),
-        query_present=keep_empty_components and url_elements.query_present,
-        fragment="" if strip_fragment else normalize_fragment(url_elements.fragment),
-        fragment_present=(
-            not strip_fragment
-            and keep_empty_components
-            and url_elements.fragment_present
-        ),
-    )
-    url_elements = url_elements._replace(
-        port=normalize_port(url_elements.port, url_elements.scheme),
-        path=normalize_path(
-            url_elements.path,
-            url_elements.scheme,
+        )
+    try:
+        query = (
+            normalize_query_fields(parts.query, *rules, sort_query=sort_query)
+            if rules is not None
+            else ""
+        )
+        fragment = (
+            ""
+            if strip_fragment
+            else normalize_fragment(
+                parts.fragment, strip_text_fragment=strip_text_fragment
+            )
+        )
+        port = normalize_port(parts.port, parts.scheme)
+        path = normalize_path(
+            parts.path,
+            parts.scheme,
             collapse_slashes=collapse_slashes,
             remove_trailing_slash=remove_trailing_slash,
-        ),
+        )
+    except UnicodeError:
+        if raise_on_error:
+            raise
+        return None
+    except ValueError:
+        # A malformed port can belong to the configured default domain.
+        if raise_on_error or used_default_domain:
+            raise
+        return None
+    return reconstruct_url(
+        parts._replace(
+            port=port,
+            query=query,
+            query_present=keep_empty_components and parts.query_present,
+            fragment=fragment,
+            fragment_present=(
+                not strip_fragment and keep_empty_components and parts.fragment_present
+            ),
+            path=path,
+        )
     )
-    return reconstruct_url(url_elements)
+
+
+def try_normalize(  # noqa: PLR0913
+    url: str | None,
+    *,
+    default_scheme: str = DEFAULT_SCHEME,
+    default_domain: str | None = None,
+    strip_credentials: bool = False,
+    filter_params: bool = False,
+    param_allowlist: _ParamRules | None = None,
+    param_denylist: _ParamRules | None = None,
+    remove_tracking_params: bool = False,
+    sort_query: bool = False,
+    collapse_slashes: bool = True,
+    remove_trailing_slash: bool = False,
+    keep_empty_components: bool = False,
+    strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
+) -> str | None:
+    """Normalize a URL, returning None if its syntax or Unicode is invalid.
+
+    Accept the same options as url_normalize(). Preserve successful results,
+    including the empty string. None input returns None. Errors in the default
+    scheme, an applied default domain or query rules still raise.
+    """
+    return _normalize_url(
+        url,
+        raise_on_error=False,
+        default_scheme=default_scheme,
+        default_domain=default_domain,
+        strip_credentials=strip_credentials,
+        filter_params=filter_params,
+        param_allowlist=param_allowlist,
+        param_denylist=param_denylist,
+        remove_tracking_params=remove_tracking_params,
+        sort_query=sort_query,
+        collapse_slashes=collapse_slashes,
+        remove_trailing_slash=remove_trailing_slash,
+        keep_empty_components=keep_empty_components,
+        strip_fragment=strip_fragment,
+        strip_text_fragment=strip_text_fragment,
+    )

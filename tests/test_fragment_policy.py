@@ -5,7 +5,62 @@ from urllib.request import Request
 
 import pytest
 
-from url_normalize import url_humanize, url_normalize
+from url_normalize import try_normalize, url_humanize, url_normalize
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("#section:~:text=hello", "#section"),
+        ("#:~:text=one&text=two", ""),
+        ("../doc#:~:text=prefix-,one,two,-suffix", "../doc"),
+        ("#a:~:text=foo%26bar&text=two", "#a"),
+        ("#a:~:text=one&other=x&text=two&other=y", "#a:~:other=x&other=y"),
+        ("#:~:other=a%26text=b&text=c", "#:~:other=a%26text=b"),
+        ("#!/cart?text=one:~:text=two", "#!/cart?text=one"),
+        ("#a:~:text=", "#a"),
+        ("#a:~:text=one&", "#a"),
+        ("?q=:~:text=hello#intro", "?q=:~:text%3Dhello#intro"),
+    ],
+)
+def test_strip_text_fragment_keeps_anchor_and_other_directives(value, expected):
+    """Remove literal text fields wherever they occur in the directive list."""
+    for transform in (url_normalize, try_normalize, url_humanize):
+        assert transform(value, strip_text_fragment=True) == expected
+        assert transform(expected, strip_text_fragment=True) == expected
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [
+        "#!/search?text=hello",
+        "#intro:~:",
+        "#intro:~:textbook=hello",
+        "#intro:~:TEXT=hello",
+        "#intro:~:other=one:~:text=two",
+        "#intro:%7E:text=hello",
+        "#intro%3A~%3Atext=hello",
+        "#intro:~:%74ext=hello",
+        "#intro:~:text%3Dhello",
+        "#intro:~:other=a%26text=b",
+    ],
+)
+def test_strip_text_fragment_respects_literal_syntax(fragment):
+    """Recognize the first literal delimiter and case-sensitive, unescaped names."""
+    for transform in (url_normalize, try_normalize, url_humanize):
+        assert transform(fragment, strip_text_fragment=True) == fragment
+
+
+def test_strip_text_fragment_respects_empty_components_and_full_removal():
+    """Keep an emptied fragment only when requested, unless stripping it entirely."""
+    value = "https://example.org/doc?#:~:text=hello"
+    for transform in (url_normalize, try_normalize, url_humanize):
+        options = {"strip_text_fragment": True, "keep_empty_components": True}
+        assert transform(value, **options) == "https://example.org/doc?#"
+        assert transform(value, strip_fragment=True, **options) == (
+            "https://example.org/doc?"
+        )
+        assert transform("#intro:~:text=hello", strip_fragment=True, **options) == ""
 
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
