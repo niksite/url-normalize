@@ -12,23 +12,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 The [URL parsing fixes](README.md#hostname-boundaries) in 4.1 can change
-which host a URL points to and which domain filters apply. If you use
-normalized URLs as cache keys, recompute affected keys from the original
-URLs. Use `%5C` for a literal backslash in a username, password or path
-segment.
+which host a URL points to and which domain filters apply. Use `%5C` for
+a literal backslash in a username, password or path segment.
 
-`url_normalize()` and `url_humanize()` now raise `ValueError` for some malformed
-URLs that 4.0 accepted. Use `try_normalize()` or `try_humanize()` to
+If you use normalized URLs as cache keys, recompute affected keys from the
+original URLs. Windows `file:` URLs and links processed with the opt-in
+tracking preset can also produce different keys.
+
+`url_normalize()` and `url_humanize()` now raise `ValueError` for the
+following inputs, some of which 4.0 accepted.
+
+- A required host is missing or blank.
+- Unicode mapping removes the entire hostname or introduces brackets.
+- Removing a final dot, an ignored character or a port exposes whitespace
+  at the end of the authority.
+
+Use `try_normalize()` or `try_humanize()` to
 [get `None` for these inputs](README.md#handling-malformed-urls). The CLI
 reports errors and exits with status 1 after processing any remaining lines.
 
 ### Added
 
 - [`try_normalize()` and `try_humanize()`](README.md#handling-malformed-urls)
-  return `None` for malformed URLs. They accept the same options as
-  `url_normalize()` and `url_humanize()`.
-  Successful results, including `""`, are unchanged. Configuration errors
-  still raise.
+  return `None` when normalization rejects a URL. They accept the same
+  options as `url_normalize()` and `url_humanize()` and preserve successful
+  results, including `""`. Errors in settings or filter rules still raise.
 - [`strip_credentials=True`](README.md#credential-removal) or
   `--strip-credentials` removes the username and password from the URL
   authority. Secrets elsewhere in the URL remain.
@@ -47,8 +55,7 @@ reports errors and exits with status 1 after processing any remaining lines.
   filters apply to `example.com`.
 - The opt-in tracking preset (`remove_tracking_params=True` or
   `--remove-tracking-params`) now also removes `ymclid`, `ysclid`, `yzclid`,
-  `yqrid`, `_openstat`, `mc_tc`, `mtm_cpn` and `mtm_clid`. This can change
-  cache keys for callers using the preset.
+  `yqrid`, `_openstat`, `mc_tc`, `mtm_cpn` and `mtm_clid`.
 
 ### Fixed
 

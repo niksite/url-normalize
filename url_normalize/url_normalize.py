@@ -284,7 +284,7 @@ def try_normalize(  # noqa: PLR0913
     strip_fragment: bool = False,
     strip_text_fragment: bool = False,
 ) -> str | None:
-    """Normalize a URL, returning None if its syntax or Unicode is invalid.
+    """Return the normalized URL or None if normalization rejects the input.
 
     Accept the same options as url_normalize(). Preserve successful results,
     including the empty string. None input returns None. Errors in the default

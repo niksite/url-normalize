@@ -82,10 +82,13 @@ All four functions accept the same [options](#options-and-cli-flags) and return
 
 ### Handling malformed URLs
 
-Use `is not None` to keep successful results from `try_normalize()` and
-`try_humanize()`. Removing the fragment from `#intro` gives a valid empty
-string. If you need to distinguish missing values from malformed URLs,
-check for `None` before calling either function.
+For string input, `try_normalize()` and `try_humanize()` return `None` when
+normalization rejects the URL. A successful result can still contain an
+[out-of-range port](#port-normalization).
+
+Use `is not None` to keep successful empty strings, such as the result of
+removing the fragment from `#intro`. To distinguish missing input from a
+rejected URL, check for `None` before calling either function.
 
 ```python
 from url_normalize import try_humanize
@@ -100,10 +103,10 @@ for value in ["https://example.org:bad/", "EXAMPLE.org/%C3%A9?utm_source=ad"]:
 To see why a URL failed, call `url_normalize()` or `url_humanize()` and
 catch `ValueError`, which also covers `UnicodeError`.
 
-All four functions check `default_scheme` for nonempty input after
-[cleanup](#input-cleanup). Even the `try_` functions raise for an invalid
-scheme setting (such as `https://`) or a failed filter lookup. An invalid
-host or port in [`default_domain`][scheme] raises only when the URL uses it.
+All four functions raise for invalid settings or errors reading filter
+rules. They check `default_scheme` whenever the input is nonempty after
+[cleanup](#input-cleanup). They check the host and port in
+[`default_domain`][scheme] only when the URL uses that domain.
 
 ### Human-readable URLs
 
@@ -463,6 +466,9 @@ For a username and password, include `//` or `https://` before the login.
 With `strip_credentials=True`, `//alice:demo@example.org/report` becomes
 `https://example.org/report`. The bare string `alice:demo@example.org/report`
 keeps the password because `alice:` is read as a scheme.
+
+In an HTTPS login, encode a [backslash](#hostname-boundaries) as `%5C`.
+A raw backslash starts the path and can leave the password visible.
 
 An `@` in a path or in `mailto:alice@example.org` stays in place.
 When credentials are kept, [reserved characters][userinfo] such as an

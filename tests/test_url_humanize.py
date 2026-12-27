@@ -136,6 +136,15 @@ def test_url_humanize_only_rechecks_changed_query_values(humanize, normalization
     assert normalization_spy.call_count == expected_normalizations
 
 
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
+def test_humanize_sorts_query_once(humanize, normalization_spy):
+    """Preserve sorted key order through the path and query display checks."""
+    value = "https://example.org/%C3%A9?z=2&%C3%A9=3&z=1"
+    assert humanize(value, sort_query=True) == "https://example.org/é?é=3&z=2&z=1"
+    sorts = [call.kwargs["sort_query"] for call in normalization_spy.call_args_list]
+    assert sorts == [True, False, False]
+
+
 @pytest.mark.parametrize("param_count", [2, 100])
 @pytest.mark.parametrize("prefix", ["", "keep=%2541&"])
 def test_url_humanize_checks_readable_query_changes_together(

@@ -199,7 +199,6 @@ def url_humanize(  # noqa: PLR0913
     )
     return _humanize_normalized(
         normalized,
-        sort_query=sort_query,
         collapse_slashes=collapse_slashes,
         remove_trailing_slash=remove_trailing_slash,
         keep_empty_components=keep_empty_components,
@@ -223,7 +222,7 @@ def try_humanize(  # noqa: PLR0913
     strip_fragment: bool = False,
     strip_text_fragment: bool = False,
 ) -> str | None:
-    """Humanize a URL, returning None if its syntax or Unicode is invalid.
+    """Return a readable URL or None if normalization rejects the input.
 
     Accept the same options as url_humanize() and preserve successful results,
     including the empty string. None input returns None. Errors in the default
@@ -247,7 +246,6 @@ def try_humanize(  # noqa: PLR0913
     )
     return _humanize_normalized(
         normalized,
-        sort_query=sort_query,
         collapse_slashes=collapse_slashes,
         remove_trailing_slash=remove_trailing_slash,
         keep_empty_components=keep_empty_components,
@@ -257,7 +255,6 @@ def try_humanize(  # noqa: PLR0913
 def _humanize_normalized(
     normalized: str | None,
     *,
-    sort_query: bool,
     collapse_slashes: bool,
     remove_trailing_slash: bool,
     keep_empty_components: bool,
@@ -268,7 +265,6 @@ def _humanize_normalized(
 
     normalize_candidate = partial(
         try_normalize,
-        sort_query=sort_query,
         collapse_slashes=collapse_slashes,
         remove_trailing_slash=remove_trailing_slash,
         keep_empty_components=keep_empty_components,
