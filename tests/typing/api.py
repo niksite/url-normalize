@@ -2,7 +2,7 @@
 
 from typing import assert_type
 
-from url_normalize import try_normalize, url_humanize, url_normalize
+from url_normalize import try_humanize, try_normalize, url_humanize, url_normalize
 
 
 class URLText(str):
@@ -15,6 +15,8 @@ def check_return_types(value: str, optional: str | None, subclass: URLText) -> N
     """Infer results from the input type, including unresolved optional values."""
     assert_type(url_normalize(value), str)
     assert_type(url_humanize(value), str)
+    assert_type(try_normalize(value), str | None)
+    assert_type(try_humanize(value), str | None)
     assert_type(url_normalize(None), None)
     assert_type(url_humanize(None), None)
     assert_type(url_normalize(optional), str | None)
@@ -32,25 +34,26 @@ def check_return_types(value: str, optional: str | None, subclass: URLText) -> N
 
 def check_options(value: str | None) -> None:
     """Keep every keyword available while resolving overloaded return types."""
-    assert_type(
-        try_normalize(
-            value,
-            default_scheme="https",
-            default_domain="example.com",
-            filter_params=False,
-            param_allowlist={"example.com": ["a", "b"]},
-            param_denylist="b",
-            remove_tracking_params=True,
-            sort_query=True,
-            collapse_slashes=False,
-            remove_trailing_slash=True,
-            keep_empty_components=True,
-            strip_fragment=True,
-            strip_text_fragment=True,
-            strip_credentials=True,
-        ),
-        str | None,
-    )
+    for transform in (try_normalize, try_humanize):
+        assert_type(
+            transform(
+                value,
+                default_scheme="https",
+                default_domain="example.com",
+                filter_params=False,
+                param_allowlist={"example.com": ["a", "b"]},
+                param_denylist="b",
+                remove_tracking_params=True,
+                sort_query=True,
+                collapse_slashes=False,
+                remove_trailing_slash=True,
+                keep_empty_components=True,
+                strip_fragment=True,
+                strip_text_fragment=True,
+                strip_credentials=True,
+            ),
+            str | None,
+        )
     assert_type(
         url_normalize(
             value,
@@ -99,7 +102,8 @@ def check_narrowed_input(value: str | None) -> None:
     else:
         assert_type(url_normalize(url=value), str)
         assert_type(url_humanize(url=value), str)
-        result = try_normalize(url=value)
-        assert_type(result, str | None)
-        if result is not None:
-            assert_type(result, str)
+        for transform in (try_normalize, try_humanize):
+            result = transform(url=value)
+            assert_type(result, str | None)
+            if result is not None:
+                assert_type(result, str)

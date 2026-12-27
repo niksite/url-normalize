@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from url_normalize import url_humanize, url_normalize
+from url_normalize import try_humanize, url_humanize, url_normalize
 
 PROPERTY_SETTINGS = settings(
     max_examples=200, derandomize=True, deadline=None, suppress_health_check=()
@@ -146,6 +146,7 @@ def test_relative_references_remain_stable_without_an_authority(
     }
     normalized = url_normalize(value, **options)
     humanized = url_humanize(value, **options)
+    assert try_humanize(value, **options) == humanized
     parts = urlsplit(normalized)
     assert not parts.scheme
     assert not parts.netloc
@@ -208,6 +209,7 @@ def test_humanization_normalizes_back_to_the_same_url(
     humanized = url_humanize(value, **options)
 
     assert isinstance(humanized, str)
+    assert try_humanize(value, **options) == humanized
     assert url_normalize(humanized, **options) == url_normalize(value, **options)
     assert_component_presence(
         value, humanized, keep_empty_components=keep_empty_components

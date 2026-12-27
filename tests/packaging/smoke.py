@@ -8,7 +8,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import url_normalize
-from url_normalize import try_normalize, url_humanize
+from url_normalize import try_humanize, try_normalize, url_humanize
 from url_normalize import url_normalize as normalize
 
 
@@ -46,6 +46,7 @@ def main() -> None:
     assert normalize(value) == "http://example.com/b"
     assert try_normalize(value) == normalize(value)
     assert try_normalize("https://example.com:abc/") is None
+    assert try_humanize("https://example.com:abc/") is None
     assert normalize(None) is None
     assert url_humanize("") == ""
     unicode_url = "https://example.com/日本語?q=café"
@@ -55,6 +56,7 @@ def main() -> None:
     )
     assert normalize(unicode_url) == encoded
     assert url_humanize(encoded) == unicode_url
+    assert try_humanize(encoded) == unicode_url
     assert (
         normalize(
             "https://example.com/?page=2&id=1&ref=email",

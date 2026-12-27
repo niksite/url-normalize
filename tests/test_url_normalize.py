@@ -475,6 +475,21 @@ def test_url_normalize_trailing_idna_separator_is_idempotent(separator):
 
 
 @pytest.mark.parametrize("transform", [url_normalize, url_humanize])
+def test_domain_filters_and_display_use_the_same_host(transform):
+    """Only whitespace after the final dot is authority padding."""
+    path = "/report?token=demo&keep=2"
+    deny = {"example.org": "token"}
+    with pytest.raises(ValueError, match=r"^Invalid URL authority$"):
+        transform("///example.org ." + path, param_denylist=deny)
+
+    url = "///example.org. " + path
+    expected = "https://example.org/report?keep=2"
+    assert transform(url, param_denylist=deny) == expected
+    assert transform(url, param_allowlist={"example.org": "keep"}) == expected
+    assert transform(url, param_denylist="token") == expected
+
+
+@pytest.mark.parametrize("transform", [url_normalize, url_humanize])
 @pytest.mark.parametrize(
     ("value", "expected"),
     [

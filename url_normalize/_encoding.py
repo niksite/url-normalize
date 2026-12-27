@@ -8,10 +8,10 @@ from urllib.parse import quote as quote_orig
 from urllib.parse import unquote as unquote_orig
 
 RESERVED_CHARACTERS = ":/?#[]@!$&'()*+,;="
-RESERVED_ESCAPE_RE = re.compile(
-    "(" + "|".join(f"%{ord(character):02X}" for character in RESERVED_CHARACTERS) + ")",
-    re.IGNORECASE,
+RESERVED_ESCAPE_PATTERN = "|".join(
+    f"%{ord(character):02X}" for character in RESERVED_CHARACTERS
 )
+RESERVED_ESCAPE_RE = re.compile(f"({RESERVED_ESCAPE_PATTERN})", re.IGNORECASE)
 # Bidi_Control: https://www.unicode.org/Public/UCD/latest/ucd/PropList.txt
 # Join_Control characters are separate.
 BIDI_CONTROL_CHARACTERS = frozenset(

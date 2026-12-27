@@ -4,7 +4,7 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from url_normalize import try_normalize, url_humanize, url_normalize
+from url_normalize import try_humanize, try_normalize, url_humanize, url_normalize
 
 
 @pytest.mark.parametrize(
@@ -25,14 +25,14 @@ from url_normalize import try_normalize, url_humanize, url_normalize
 )
 def test_strip_credentials_only_removes_parsed_userinfo(value, expected):
     """Keep the destination and non-credential data, including other @ signs."""
-    for transform in (url_normalize, try_normalize, url_humanize):
+    for transform in (url_normalize, try_normalize, url_humanize, try_humanize):
         assert transform(value, strip_credentials=True) == expected
         assert transform(expected, strip_credentials=True) == expected
 
 
 def test_strip_credentials_keeps_domain_filtering_and_host_checks():
     """Validate the host even when removing credentials from a default domain."""
-    for transform in (url_normalize, try_normalize, url_humanize):
+    for transform in (url_normalize, try_normalize, url_humanize, try_humanize):
         assert (
             transform(
                 "/report?keep=1&drop=2",
@@ -47,6 +47,7 @@ def test_strip_credentials_keeps_domain_filtering_and_host_checks():
 
     invalid = "https://user:pass@/example.org/report"
     assert try_normalize(invalid, strip_credentials=True) is None
+    assert try_humanize(invalid, strip_credentials=True) is None
     for transform in (url_normalize, url_humanize):
         with pytest.raises(ValueError, match="Invalid URL authority"):
             transform(invalid, strip_credentials=True)
@@ -120,6 +121,7 @@ def test_credential_repair_keeps_invalid_authorities_rejected(value):
         ("us%C3%A9r:p%2F%C3%A4ss", "usér:p%2Fäss"),
         ("us%C3%A9r:p%3B%C3%A4ss", "usér:p%3Bäss"),
         ("us%C3%A9r%5B:p%5D%C3%A4ss", "usér%5B:p%5Däss"),
+        ("us%C3%A9r%25:p50%25", "usér%25:p50%25"),
         ("user%2540name:pass", "user%2540name:pass"),
         ("user%40name:p%FFss", "user%40name:p%FFss"),
         ("User:PaSS", "User:PaSS"),

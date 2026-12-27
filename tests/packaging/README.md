@@ -9,13 +9,16 @@ Run locally after building:
 
 ```sh
 uv build
-uv run --locked --extra dev python tests/packaging/check_distribution.py --kind wheel --check-types
-uv run --locked --extra dev python tests/packaging/check_distribution.py --kind sdist
+uv run --locked --extra dev python tests/packaging/check_distribution.py \
+  --kind wheel --check-types
+uv run --locked --extra dev python tests/packaging/check_distribution.py \
+  --kind sdist
 ```
 
-Use `--dist-dir PATH` to select another artifact directory. Exactly one archive of
-the selected kind must be present. Install and build dependencies may require
-network access. Temporary environments are removed when each check finishes.
+Use `--dist-dir PATH` to select another artifact directory. Exactly one archive
+of the selected kind must be present. Install and build dependencies may
+require network access. Temporary environments are removed when each check
+finishes.
 
 The smoke process uses isolated Python mode and verifies that the imported
 package lives inside its temporary environment. CLI checks launch that

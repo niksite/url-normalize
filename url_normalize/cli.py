@@ -2,6 +2,7 @@
 """Command line interface for url-normalize."""
 
 import argparse
+import re
 import sys
 from collections.abc import Iterator
 from contextlib import suppress
@@ -13,20 +14,24 @@ from .url_humanize import url_humanize
 from .url_normalize import url_normalize
 
 
-def _inputs(url: str | None) -> Iterator[tuple[int | None, str | bytes]]:
+def _inputs(url: str | None) -> Iterator[tuple[int | None, str]]:
     """Prefer an explicit argument and never wait for input at a terminal."""
     if url is not None:
         yield None, url
     elif sys.stdin is not None and not sys.stdin.isatty():
-        # Decode each line separately so an invalid byte affects only its URL.
-        # A binary stream splits at LF. Handle CR and CRLF as well.
-        stream = getattr(sys.stdin, "buffer", None)
-        lines = (
-            sys.stdin
-            if stream is None
-            else (line for chunk in stream for line in chunk.splitlines())
-        )
-        yield from enumerate(lines, start=1)
+        # Stream LF, CRLF and CR lines. Defer invalid bytes to their own row
+        # so decoding a buffer cannot discard neighboring URLs.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="surrogateescape", newline=None)
+        yield from enumerate(sys.stdin, start=1)
+
+
+def _validate_utf8(line: str) -> None:
+    """Reject bytes saved by surrogateescape before URL filters can drop them."""
+    if re.search(r"[\udc80-\udcff]", line):
+        msg = "Invalid UTF-8 input"
+        raise ValueError(msg)
 
 
 def _write_url(url: str) -> None:
@@ -191,11 +196,12 @@ def main() -> None:
     )
     had_input = False
     failed = False
-    for number, value in _inputs(args.url):
+    for number, url in _inputs(args.url):
         try:
-            url = value.decode("utf-8") if isinstance(value, bytes) else value
-            if number is not None and (not url or LEADING_PADDING.fullmatch(url)):
-                continue
+            if number is not None:
+                if not url or LEADING_PADDING.fullmatch(url):
+                    continue
+                _validate_utf8(url)
             output_url = transform_url(url)
         except ValueError as e:
             where = f" on line {number}" if number is not None else ""

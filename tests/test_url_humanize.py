@@ -13,7 +13,7 @@ from url_normalize.url_normalize import _normalize_url
 
 @pytest.fixture
 def normalization_spy():
-    """Count both strict input normalization and optional display checks."""
+    """Count initial normalization and any display checks for either API."""
     with patch(
         "url_normalize.url_normalize._normalize_url", wraps=_normalize_url
     ) as spy:
@@ -38,6 +38,31 @@ def normalization_spy():
             "https://example.com/?q=%23test&where=code%3D123",
             "https://example.com/?q=%23test&where=code%3D123",
         ),
+        (
+            "https://example.com/r%C3%A9sum%C3%A9/a%2Fb/50%25",
+            "https://example.com/résumé/a%2Fb/50%25",
+        ),
+        (
+            "https://example.com/%C3%A9%252F%C3%B1?%C3%A9%25=%E4%B8%AD%2F50%25",
+            "https://example.com/é%252Fñ?é%25=中%2F50%25",
+        ),
+        (
+            "https://example.com/%C3%A9%2F%FF%3F%C3%B1",
+            "https://example.com/é%2F%FF%3Fñ",
+        ),
+        ("https://example.com/a%20", "https://example.com/a%20"),
+        (
+            "https://example.com/%C3%A9%20x%20%20",
+            "https://example.com/é x%20%20",
+        ),
+        (
+            "https://example.com/a%2Fb%20?q=%252F%20",
+            "https://example.com/a%2Fb ?q=%252F%20",
+        ),
+        (
+            "https://example.com/?q=%C3%A9%20#part",
+            "https://example.com/?q=é #part",
+        ),
     ],
 )
 def test_url_humanize_returns_readable_url_that_normalizes_back(
@@ -47,8 +72,30 @@ def test_url_humanize_returns_readable_url_that_normalizes_back(
     """Assert humanized URLs are readable without changing normalized meaning."""
     humanized = package.url_humanize(normalized)
 
-    assert humanized == expected
+    assert humanized == package.try_humanize(normalized) == expected
     assert package.url_normalize(humanized) == normalized
+
+
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
+def test_humanize_preserves_spaces_at_the_end_of_the_final_url(humanize):
+    """Browsers trim a final space before resolving a newly exposed '..'."""
+    path = "https://example.com/folder%2Fone/..%20"
+    value = f"{path}?utm_source=ad"
+    assert humanize(path) == path
+    assert humanize(value, remove_tracking_params=True) == path
+    assert humanize(f"{path}#part", strip_fragment=True) == path
+    assert humanize(value, remove_tracking_params=True, keep_empty_components=True) == (
+        "https://example.com/folder%2Fone/.. ?"
+    )
+
+
+@pytest.mark.parametrize("percent", ["%", "%25"])
+def test_humanize_preserves_normalized_percent_signs(percent):
+    """A browser can request different paths for 50% and 50%25."""
+    value = f"https://example.com/save/50{percent}?q=50{percent}"
+    expected = "https://example.com/save/50%25?q=50%25"
+    assert package.url_normalize(value) == expected
+    assert package.url_humanize(value) == package.try_humanize(value) == expected
 
 
 @pytest.mark.parametrize("value", ["", None])
@@ -57,27 +104,29 @@ def test_url_humanize_preserves_empty_values(value: str | None) -> None:
     assert package.url_humanize(value) == value
 
 
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
 @pytest.mark.parametrize("param_count", [0, 25, 200])
 def test_url_humanize_readable_url_needs_one_normalization(
-    param_count, normalization_spy
+    humanize, param_count, normalization_spy
 ):
     """Keep whole-URL normalization cost constant for already-readable queries."""
     value = "https://example.com/path"
     if param_count:
         value += "?" + "&".join(f"key{i}=value{i}" for i in range(param_count))
 
-    assert package.url_humanize(value) == value
+    assert humanize(value) == value
     assert normalization_spy.call_count == 1
 
 
-def test_url_humanize_only_rechecks_changed_query_values(normalization_spy):
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
+def test_url_humanize_only_rechecks_changed_query_values(humanize, normalization_spy):
     """Validate a decoded value without rechecking every unchanged field."""
     expected_normalizations = 2  # Initial normalization and one round trip.
     query = "&".join(f"key{i}=value{i}" for i in range(100))
     value = f"https://example.com/path?{query}&title=%C3%A9"
     expected = f"https://example.com/path?{query}&title=é"
 
-    assert package.url_humanize(value) == expected
+    assert humanize(value) == expected
     assert normalization_spy.call_count == expected_normalizations
 
 
@@ -103,22 +152,24 @@ def test_url_humanize_checks_readable_query_changes_together(
     [
         ("bad=%2541&ok=%C3%A9&ok=%E4%B8%AD", "bad=%2541&ok=é&ok=中"),
         ("%2541=%C3%A9&%E4%B8%AD=%2542", "%2541=é&中=%2542"),
+        ("%FF=%C3%A9&%E4%B8%AD=%FF", "%FF=é&中=%FF"),
     ],
 )
-def test_url_humanize_failed_combined_query_keeps_independent_decoding(query, expected):
-    """A rejected percent escape must not block other readable keys or values."""
+def test_url_humanize_decodes_query_keys_and_values_independently(query, expected):
+    """Keep other keys and values readable around double escapes and invalid UTF-8."""
     value = f"https://example.com/search?{query}"
     humanized = package.url_humanize(value)
     assert humanized == f"https://example.com/search?{expected}"
     assert package.url_normalize(humanized) == value
 
 
-def test_url_humanize_combined_query_preserves_selected_policies():
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
+def test_url_humanize_combined_query_preserves_selected_policies(humanize):
     """Keep duplicate order, flags, reserved escapes and path/fragment policies."""
     value = "../a//b?tag=%C3%A9%2F&drop=1&tag=%E4%B8%AD&flag=&flag#"
     expected = "../a//b?tag=é%2F&tag=中&flag=&flag#"
     assert (
-        package.url_humanize(
+        humanize(
             value,
             collapse_slashes=False,
             keep_empty_components=True,
@@ -222,17 +273,25 @@ def test_url_humanize_handles_idna_error() -> None:
     assert package.url_humanize(value) == "https://xn--bad-label.com/"
 
 
-def test_url_humanize_skips_failed_round_trip() -> None:
-    """Assert parts that break round-trip normalizations are kept as is."""
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
+def test_humanize_skips_a_rejected_host_and_continues_with_the_path(humanize):
+    """Decoding the first label makes IDNA validate the invalid second label."""
+    host = "xn--bcher-kva.xn--" + "9" * 64 + ".example"
+    assert humanize(f"https://{host}/%C3%A9") == f"https://{host}/é"
+
+
+def test_url_humanize_keeps_escaped_question_mark_in_path() -> None:
+    """Keep an encoded question mark distinct from a query delimiter."""
     value = "https://example.com/a%3Fb"
     assert package.url_humanize(value) == value
 
 
-def test_url_humanize_keeps_path_that_would_expose_an_invalid_port():
+@pytest.mark.parametrize("humanize", [package.url_humanize, package.try_humanize])
+def test_url_humanize_keeps_path_that_would_expose_an_invalid_port(humanize):
     """Decoding the first escape would create a network-path reference."""
     value = "/%2Fexample.org:abc/path"
-    assert package.url_humanize(value) == value
-    assert package.url_humanize(f"{value}?title=%C3%A9#%C3%A9") == f"{value}?title=é#é"
+    assert humanize(value) == value
+    assert humanize(f"{value}?title=%C3%A9#%C3%A9") == f"{value}?title=é#é"
 
 
 @pytest.mark.parametrize(

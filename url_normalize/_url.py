@@ -107,10 +107,10 @@ def deconstruct_url(url: str) -> URL:
         fragment=fragment,
         host=host,
         path=path,
-        port=port or "",
+        port=port,
         query=query,
         scheme=scheme,
-        userinfo=userinfo or "",
+        userinfo=userinfo,
         query_present="?" in before_fragment,
         fragment_present=bool(fragment_separator),
         authority_present=url.startswith("//", len(scheme) + 1 if scheme else 0),
@@ -127,7 +127,7 @@ def reconstruct_url(url: URL) -> str:
         string : reconstructed url string
 
     """
-    auth = (url.userinfo or "") + url.host
+    auth = url.userinfo + url.host
     if url.port:
         auth += ":" + url.port
     if url.authority_present and not auth:

@@ -33,7 +33,7 @@ repos:
     rev: v0.50.0
     hooks:
       - id: markdownlint
-        args: ["--fix", "--disable", "MD024"]
+        args: ["--fix", "--disable", "MD024", "--"]
   - repo: https://github.com/codespell-project/codespell
     rev: v2.4.3
     hooks:

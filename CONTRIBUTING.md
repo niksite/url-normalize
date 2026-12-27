@@ -29,5 +29,39 @@ it first.
 - Add regression tests that demonstrate the bug and verify the fix.
 - Describe notable changes and their impact under
   [Unreleased](CHANGELOG.md#unreleased) in the changelog.
-- Run the [tests and pre-commit checks](README.md#contributing).
+- Run the [tests and pre-commit checks](#running-checks).
 - Review the full diff yourself, including any AI-generated code or tests.
+
+## Running checks
+
+From the repository root, install the development dependencies and run the
+checks with [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync --locked --extra dev
+uv run --locked --extra dev python -m pytest
+uv run --locked --extra dev pre-commit run --all-files
+```
+
+- **Tests.** We require 100% statement and branch coverage. Exercising
+  both sides of a decision, such as enabling and disabling query sorting,
+  cannot cover every input. Include an exact-output regression test for a fix.
+- **README examples.** Pytest runs each fenced `python` block independently.
+  Include imports and label each line of expected output with `# Output:`
+  followed by a space. Check shell commands and tables separately.
+- **Type checking.** Pre-commit runs ty on the package and the public API
+  examples in [tests/typing](tests/typing). The examples use
+  `typing.assert_type` for strings, `None`, optional values and narrowed
+  inputs. Run `uv run --locked --extra dev ty check` to check the minimum
+  supported Python version across all platforms.
+- **Property tests.** [Hypothesis](tests/test_url_properties.py) generates
+  200 HTTP(S) cases per property for idempotence, display round trips and
+  empty components. Another 200 relative references check stability, slash
+  options and whether a scheme or authority appears unexpectedly. Generation
+  is deterministic for a given Python version, Hypothesis version and test.
+  Add the minimized case as an explicit regression test when fixing a failure.
+
+[CI](.github/workflows/ci.yml) tests Python 3.11 through 3.15 on Linux,
+macOS and Windows with locked dependencies. Twice a month, it also runs
+the tests on Linux with Python 3.15 and the newest compatible runtime
+dependencies.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from functools import partial
 from typing import TYPE_CHECKING, overload
@@ -9,17 +10,15 @@ from urllib.parse import unquote
 
 import idna
 
-from ._encoding import RESERVED_ESCAPE_RE, has_display_controls
-from ._url import URL, deconstruct_url, reconstruct_url
+from ._encoding import RESERVED_ESCAPE_PATTERN, has_display_controls
+from ._url import deconstruct_url, reconstruct_url
 from .normalize_fragment import FRAGMENT_ASCII_ESCAPE_RE
-from .normalize_query import process_query_param
 from .normalize_scheme import DEFAULT_SCHEME
 from .param_filter import _ParamRules  # noqa: TC001 - resolve runtime annotations
 from .url_normalize import try_normalize, url_normalize
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-    from typing import TypedDict, Unpack
+    from typing import TypedDict
 
     class _DisplayChanges(TypedDict, total=False):
         """Text components eligible for humanization, excluding presence flags."""
@@ -32,6 +31,11 @@ if TYPE_CHECKING:
 
 
 UNICODE_REPLACEMENT_CHARACTER = "\ufffd"
+# Browsers can send different requests for a bare % and %25.
+_DISPLAY_ESCAPES = f"%25|{RESERVED_ESCAPE_PATTERN}"
+_DISPLAY_ESCAPE_RE = re.compile(f"({_DISPLAY_ESCAPES})")
+# Decode each key and value independently, even if a neighbor contains invalid UTF-8.
+_QUERY_BOUNDARY_RE = re.compile(f"([&=]|{_DISPLAY_ESCAPES})")
 
 
 def _humanize_host(host: str) -> str:
@@ -45,20 +49,9 @@ def _humanize_host_label(label: str) -> str:
         return label
 
 
-def _replace_if_round_trips(
-    url: URL,
-    normalized: str,
-    *,
-    normalize: Callable[[str], str | None],
-    **changes: Unpack[_DisplayChanges],
-) -> URL:
-    candidate = url._replace(**changes)
-    if candidate != url and normalize(reconstruct_url(candidate)) == normalized:
-        return candidate
-    return url
-
-
 def _safe_unquote(value: str) -> str:
+    if "%" not in value:
+        return value
     decoded = unquote(value)
     if (
         UNICODE_REPLACEMENT_CHARACTER in decoded
@@ -69,53 +62,25 @@ def _safe_unquote(value: str) -> str:
     return decoded
 
 
-def _humanize_fragment(fragment: str) -> str:
-    """Decode safe Unicode around ASCII escapes without exposing fragment syntax."""
+def _humanize_text(value: str, preserve: re.Pattern[str] = _DISPLAY_ESCAPE_RE) -> str:
+    """Decode text between escapes that must stay intact in this component."""
+    if "%" not in value:
+        return value
     return "".join(
         part if index % 2 else _safe_unquote(part)
-        for index, part in enumerate(FRAGMENT_ASCII_ESCAPE_RE.split(fragment))
-    )
-
-
-def _humanize_reserved_text(value: str) -> str:
-    """Decode readable text around escapes that must remain literal data."""
-    return "".join(
-        part if index % 2 else _safe_unquote(part)
-        for index, part in enumerate(RESERVED_ESCAPE_RE.split(value))
+        for index, part in enumerate(preserve.split(value))
     )
 
 
 def _humanize_userinfo(value: str) -> str:
-    """Keep Unicode lookalikes of authority delimiters escaped for display."""
-    readable = _humanize_reserved_text(value)
+    """Keep characters that normalize to authority delimiters escaped."""
+    readable = _humanize_text(value)
     if not readable.isascii():
         data = readable.removesuffix("@").replace(":", "")
         folded = unicodedata.normalize("NFKC", data)
         if any(char in folded for char in "/\\?#@:[]"):
             return value
     return readable
-
-
-def _humanize_query_part(part: str) -> str:
-    """Keep each readable spelling only if it preserves the encoded field."""
-    readable = _humanize_reserved_text(part)
-    if readable != part and process_query_param(readable) != part:
-        return part
-    return readable
-
-
-def _humanize_query(
-    url: URL, normalized: str, *, normalize: Callable[[str], str | None]
-) -> URL:
-    fields = []
-    for field in url.query.split("&"):
-        key, separator, value = field.partition("=")
-        fields.append(
-            f"{_humanize_query_part(key)}{separator}{_humanize_query_part(value)}"
-        )
-    return _replace_if_round_trips(
-        url, normalized, normalize=normalize, query="&".join(fields)
-    )
 
 
 @overload
@@ -182,8 +147,10 @@ def url_humanize(  # noqa: PLR0913
     is intentionally conservative around reserved URL characters and malformed
     percent-encoded bytes. Bidirectional controls and Unicode line/paragraph
     separators remain escaped for display; literal host display controls raise
-    UnicodeError (a ValueError subclass). Userinfo and query reserved-character
-    escapes and fragment ASCII escapes remain encoded to preserve embedded syntax.
+    UnicodeError (a ValueError subclass). Userinfo, paths and queries keep
+    escaped percent signs and reserved characters encoded. Spaces at
+    the end of the URL stay encoded. Fragments retain all ASCII escapes
+    to preserve embedded syntax.
     Empty query and fragment delimiters are dropped unless keep_empty_components is
     enabled. Path slashes collapse by default;
     set collapse_slashes=False to preserve repeated slashes. The selected path
@@ -224,6 +191,72 @@ def url_humanize(  # noqa: PLR0913
         strip_fragment=strip_fragment,
         strip_text_fragment=strip_text_fragment,
     )
+    return _humanize_normalized(
+        normalized,
+        sort_query=sort_query,
+        collapse_slashes=collapse_slashes,
+        remove_trailing_slash=remove_trailing_slash,
+        keep_empty_components=keep_empty_components,
+    )
+
+
+def try_humanize(  # noqa: PLR0913
+    url: str | None,
+    *,
+    default_scheme: str = DEFAULT_SCHEME,
+    default_domain: str | None = None,
+    strip_credentials: bool = False,
+    filter_params: bool = False,
+    param_allowlist: _ParamRules | None = None,
+    param_denylist: _ParamRules | None = None,
+    remove_tracking_params: bool = False,
+    sort_query: bool = False,
+    collapse_slashes: bool = True,
+    remove_trailing_slash: bool = False,
+    keep_empty_components: bool = False,
+    strip_fragment: bool = False,
+    strip_text_fragment: bool = False,
+) -> str | None:
+    """Humanize a URL, returning None if its syntax or Unicode is invalid.
+
+    Accept the same options as url_humanize() and preserve successful results,
+    including the empty string. None input returns None. Errors in the default
+    scheme, an applied default domain or query rules still raise.
+    """
+    normalized = try_normalize(
+        url,
+        default_scheme=default_scheme,
+        default_domain=default_domain,
+        strip_credentials=strip_credentials,
+        filter_params=filter_params,
+        param_allowlist=param_allowlist,
+        param_denylist=param_denylist,
+        remove_tracking_params=remove_tracking_params,
+        sort_query=sort_query,
+        collapse_slashes=collapse_slashes,
+        remove_trailing_slash=remove_trailing_slash,
+        keep_empty_components=keep_empty_components,
+        strip_fragment=strip_fragment,
+        strip_text_fragment=strip_text_fragment,
+    )
+    return _humanize_normalized(
+        normalized,
+        sort_query=sort_query,
+        collapse_slashes=collapse_slashes,
+        remove_trailing_slash=remove_trailing_slash,
+        keep_empty_components=keep_empty_components,
+    )
+
+
+def _humanize_normalized(
+    normalized: str | None,
+    *,
+    sort_query: bool,
+    collapse_slashes: bool,
+    remove_trailing_slash: bool,
+    keep_empty_components: bool,
+) -> str | None:
+    """Check display candidates against the original normalization result."""
     if not normalized:
         return normalized
 
@@ -234,33 +267,22 @@ def url_humanize(  # noqa: PLR0913
         remove_trailing_slash=remove_trailing_slash,
         keep_empty_components=keep_empty_components,
     )
-    url_elements = deconstruct_url(normalized)
-    url_elements = _replace_if_round_trips(
-        url_elements,
-        normalized,
-        normalize=normalize_candidate,
-        host=_humanize_host(url_elements.host),
-    )
-
-    for component, humanize in (
-        ("userinfo", _humanize_userinfo),
-        ("path", _safe_unquote),
-    ):
-        value = getattr(url_elements, component)
-        url_elements = _replace_if_round_trips(
-            url_elements,
-            normalized,
-            normalize=normalize_candidate,
-            **{component: humanize(value)},
-        )
-    url_elements = _replace_if_round_trips(
-        url_elements,
-        normalized,
-        normalize=normalize_candidate,
-        fragment=_humanize_fragment(url_elements.fragment),
-    )
-    url_elements = _humanize_query(
-        url_elements, normalized, normalize=normalize_candidate
-    )
-
-    return reconstruct_url(url_elements)
+    parts = deconstruct_url(normalized)
+    readable: _DisplayChanges = {
+        "host": _humanize_host(parts.host),
+        "userinfo": _humanize_userinfo(parts.userinfo),
+        "path": _humanize_text(parts.path),
+        "fragment": _humanize_text(parts.fragment, FRAGMENT_ASCII_ESCAPE_RE),
+        "query": _humanize_text(parts.query, _QUERY_BOUNDARY_RE),
+    }
+    for component, value in readable.items():
+        if value == getattr(parts, component):
+            continue
+        change: _DisplayChanges = {component: value}
+        candidate = parts._replace(**change)
+        if normalize_candidate(reconstruct_url(candidate)) == normalized:
+            parts = candidate
+    # Browsers trim literal spaces from the end of the URL before resolving dots.
+    display = reconstruct_url(parts)
+    trimmed = display.rstrip(" ")
+    return trimmed + "%20" * (len(display) - len(trimmed))

@@ -170,8 +170,12 @@ def _parse_url(url: str, *, strip_credentials: bool) -> URL:
     """Normalize the host before choosing domain-specific filters."""
     parts = deconstruct_url(url)
     host = normalize_host(parts.host)
-    # Dropping a port or userinfo could otherwise turn the path into a host.
-    if parts.scheme in AUTHORITY_SCHEMES and not host.strip():
+    # A path must never become the host. Display must also see the same
+    # host as the filters, even after a final dot or port disappears.
+    trimmed_host = host.rstrip()
+    if (parts.scheme in AUTHORITY_SCHEMES and not trimmed_host) or (
+        host != trimmed_host and not normalize_port(parts.port, parts.scheme)
+    ):
         msg = "Invalid URL authority"
         raise ValueError(msg)
     return parts._replace(
@@ -222,6 +226,8 @@ def _normalize_url(  # noqa: PLR0913
             param_denylist=param_denylist,
             remove_tracking_params=remove_tracking_params,
         )
+    # Check an applied port setting outside recovery for malformed URL data.
+    port = normalize_port(parts.port, parts.scheme) if used_default_domain else None
     try:
         query = (
             normalize_query_fields(parts.query, *rules, sort_query=sort_query)
@@ -235,20 +241,16 @@ def _normalize_url(  # noqa: PLR0913
                 parts.fragment, strip_text_fragment=strip_text_fragment
             )
         )
-        port = normalize_port(parts.port, parts.scheme)
+        if port is None:
+            port = normalize_port(parts.port, parts.scheme)
         path = normalize_path(
             parts.path,
             parts.scheme,
             collapse_slashes=collapse_slashes,
             remove_trailing_slash=remove_trailing_slash,
         )
-    except UnicodeError:
-        if raise_on_error:
-            raise
-        return None
     except ValueError:
-        # A malformed port can belong to the configured default domain.
-        if raise_on_error or used_default_domain:
+        if raise_on_error:
             raise
         return None
     return reconstruct_url(

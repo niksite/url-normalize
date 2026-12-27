@@ -4,12 +4,13 @@ from inspect import signature
 
 import pytest
 
-from url_normalize import try_normalize, url_normalize
+from url_normalize import try_humanize, try_normalize, url_humanize, url_normalize
 
 
-def test_try_normalize_has_the_same_parameters():
+@pytest.mark.parametrize("transform", [try_normalize, url_humanize, try_humanize])
+def test_public_functions_have_the_same_parameters(transform):
     """Keep keyword names, defaults and annotations in sync."""
-    assert signature(try_normalize).parameters == signature(url_normalize).parameters
+    assert signature(transform).parameters == signature(url_normalize).parameters
 
 
 @pytest.mark.parametrize(
@@ -24,11 +25,13 @@ def test_try_normalize_has_the_same_parameters():
         ("https://user:p[ass@example.org/", "https://user:p%5Bass@example.org/"),
         ("../img/icon.png", "../img/icon.png"),
         ("example.org:65536/", "https://example.org:65536/"),
+        ("https://example.org :8443/", "https://example.org :8443/"),
     ],
 )
-def test_try_normalize_preserves_successful_results(url, expected):
+def test_try_functions_preserve_successful_results(url, expected):
     """Use the same repairs and normalization rules without adding validation."""
     assert try_normalize(url=url) == url_normalize(url) == expected
+    assert try_humanize(url=url) == url_humanize(url)
 
 
 @pytest.mark.parametrize(
@@ -37,6 +40,11 @@ def test_try_normalize_preserves_successful_results(url, expected):
         ("https://user:secret@[bad]/", ValueError),
         ("https://:443/example.net/x", ValueError),
         ("https://example.org:abc/", ValueError),
+        ("///example.org ./report", ValueError),
+        ("https://alice:p[ass@example.org ./report", ValueError),
+        ("wss:///example.org \u200b/report", ValueError),
+        ("///example.org :0443/report", ValueError),
+        ("https://alice:p[ass@example.org :/report", ValueError),
         ("https://e\u202e.org/", UnicodeError),
         ("https://exam\uff3bple.org/", UnicodeError),
         ("https://\u200b/", UnicodeError),
@@ -48,24 +56,29 @@ def test_try_normalize_preserves_successful_results(url, expected):
         ("https://example.org:bad/?q=\ud800", UnicodeEncodeError),
     ],
 )
-def test_try_normalize_returns_none_for_malformed_urls(url, error):
-    """Only the optional-returning API converts rejected URLs to None."""
+@pytest.mark.parametrize(
+    ("strict", "attempt"),
+    [(url_normalize, try_normalize), (url_humanize, try_humanize)],
+)
+def test_try_functions_return_none_for_malformed_urls(url, error, strict, attempt):
+    """Only the optional-returning functions convert rejected URLs to None."""
     with pytest.raises(error):
-        url_normalize(url)
-    assert try_normalize(url) is None
+        strict(url)
+    assert attempt(url) is None
 
 
-def test_try_normalize_applies_options_before_deciding_the_result():
+@pytest.mark.parametrize("transform", [try_normalize, try_humanize])
+def test_try_functions_apply_options_before_deciding_the_result(transform):
     """Pass options through to normalization, including those that remove data."""
-    assert try_normalize("#section", strip_fragment=True) == ""
-    assert try_normalize("example.org/#\ud800", strip_fragment=True) == (
-        "https://example.org/"
+    assert transform("#section", strip_fragment=True) == ""
+    assert (
+        transform("example.org/#\ud800", strip_fragment=True) == "https://example.org/"
     )
-    assert try_normalize("google.com/?q=test&drop=2", filter_params=True) == (
+    assert transform("google.com/?q=test&drop=2", filter_params=True) == (
         "https://google.com/?q=test"
     )
     assert (
-        try_normalize(
+        transform(
             "/a//b/?z=3&drop=4&y=2&utm_source=ad&x=1#",
             default_scheme=" HTTP: ",
             default_domain="EXAMPLE.org:80",
@@ -81,20 +94,22 @@ def test_try_normalize_applies_options_before_deciding_the_result():
     )
 
 
-def test_try_normalize_does_not_hide_caller_errors():
+@pytest.mark.parametrize("transform", [try_normalize, try_humanize])
+def test_try_functions_do_not_hide_caller_errors(transform):
     """Keep bad options and incorrect input types visible to callers."""
     with pytest.raises(ValueError, match="default_scheme"):
-        try_normalize("https://example.org:abc/", default_scheme="https://")
+        transform("https://example.org:abc/", default_scheme="https://")
     with pytest.raises(TypeError, match="default_scheme"):
-        try_normalize("example.org", default_scheme=None)
+        transform("example.org", default_scheme=None)
     with pytest.raises(TypeError):
-        try_normalize(123)
+        transform(123)
     with pytest.raises(TypeError, match="unexpected keyword argument"):
-        try_normalize("example.org", unknown=True)
-    assert try_normalize(" \n", default_scheme="https://") == ""
+        transform("example.org", unknown=True)
+    assert transform(" \n", default_scheme="https://") == ""
 
 
-def test_try_normalize_keeps_query_rule_errors_visible():
+@pytest.mark.parametrize("transform", [try_normalize, try_humanize])
+def test_try_functions_keep_query_rule_errors_visible(transform):
     """Distinguish a broken rule source from a malformed query in the URL."""
 
     class Rules(dict):
@@ -106,23 +121,40 @@ def test_try_normalize_keeps_query_rule_errors_visible():
             raise ValueError(msg)
 
     with pytest.raises(ValueError, match="Rule lookup failed"):
-        try_normalize("example.org/?id=42", param_allowlist=Rules())
+        transform("example.org/?id=42", param_allowlist=Rules())
+    url = "https://alice:p[ass@example.org ./report?token=demo"
+    assert transform(url, strip_credentials=True, param_denylist=Rules()) is None
+    assert transform("///example.org :443/?id=42", param_allowlist=Rules()) is None
     with pytest.raises(UnicodeError):
-        try_normalize("example.org/?id=42", param_denylist=["\ud800"])
-    assert try_normalize("example.org/?id=\ud800", param_allowlist="id") is None
-    assert try_normalize("example.org/?id=\ud800", param_denylist="id") == (
+        transform("example.org/?id=42", param_denylist=["\ud800"])
+    assert transform("example.org/?id=\ud800", param_allowlist="id") is None
+    assert transform("example.org/?id=\ud800", param_denylist="id") == (
         "https://example.org/"
     )
 
 
+@pytest.mark.parametrize("transform", [try_normalize, try_humanize])
 @pytest.mark.parametrize("path", ["/docs", r"\docs"])
-@pytest.mark.parametrize("domain", ["example.org:bad", "[bad]", "\t", "bad\u202e.org"])
-def test_try_normalize_distinguishes_the_default_domain_from_url_data(path, domain):
+@pytest.mark.parametrize(
+    "domain", ["example.org:bad", "example.org .", "[bad]", "\t", "bad\u202e.org"]
+)
+def test_try_functions_distinguish_the_default_domain_from_url_data(
+    transform, path, domain
+):
     """Report an invalid configured authority only when the path uses it."""
     with pytest.raises(ValueError, match=r"authority|Port|controls"):
-        try_normalize(path, default_domain=domain)
-    assert (
-        try_normalize("//example.org/", default_domain=domain) == "https://example.org/"
-    )
-    assert try_normalize("//[bad]/", default_domain=domain) is None
-    assert try_normalize("/\ud800", default_domain="example.org") is None
+        transform(path, default_domain=domain)
+    assert transform("//example.org/", default_domain=domain) == "https://example.org/"
+    assert transform("//[bad]/", default_domain=domain) is None
+    assert transform("/\ud800", default_domain="example.org") is None
+
+
+@pytest.mark.parametrize("transform", [try_normalize, try_humanize])
+@pytest.mark.parametrize("path", ["/?\ud800=x", "/?id=\ud800", "/#\ud800"])
+def test_try_functions_report_a_bad_configured_port_even_on_malformed_input(
+    transform, path
+):
+    """An applied port setting must stay visible when URL data is invalid."""
+    with pytest.raises(ValueError, match="Port"):
+        transform(path, default_domain="example.org:bad")
+    assert transform(path, default_domain="example.org") is None

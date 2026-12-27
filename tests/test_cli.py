@@ -7,7 +7,7 @@ from io import StringIO
 import pytest
 
 from url_normalize import __version__
-from url_normalize.cli import main
+from url_normalize.cli import _inputs, main
 
 
 @pytest.fixture
@@ -213,13 +213,14 @@ def test_cli_preserves_backslash_boundaries(humanize, value, expected, invoke_cl
 
 
 @pytest.mark.parametrize("humanize", [False, True])
-def test_cli_preserves_reserved_query_escapes(humanize, invoke_cli):
-    """Share query escape preservation and readable Unicode with the Python APIs."""
-    value = "https://example.com/?q=%C3%A9%2f&flag=&flag"
+def test_cli_preserves_path_and_query_escapes(humanize, invoke_cli):
+    """Keep encoded separators and percent signs intact in both CLI modes."""
+    value = "https://example.com/%C3%A9%2f50%25?q=%C3%A9%2f&flag=&flag"
     text = "é" if humanize else "%C3%A9"
     options = ["--humanize"] if humanize else []
     assert (
-        invoke_cli(*options, value) == f"https://example.com/?q={text}%2F&flag=&flag\n"
+        invoke_cli(*options, value)
+        == f"https://example.com/{text}%2F50%25?q={text}%2F&flag=&flag\n"
     )
 
 
@@ -655,8 +656,7 @@ def test_cli_strip_options_and_piped_input(humanize, invoke_cli):
         *options, stdin=f"\ufeff{value}\n\nexample.com/a \n{value}"
     )
     assert result.returncode == 0
-    space = " " if humanize else "%20"
-    assert result.stdout == f"{expected}https://example.com/a{space}\n{expected}"
+    assert result.stdout == f"{expected}https://example.com/a%20\n{expected}"
     assert not result.stderr
 
 
@@ -681,9 +681,12 @@ def test_cli_redirected_file_isolates_invalid_utf8(tmp_path, monkeypatch, capsys
     """Read UTF-8 per line even if the stream has a different default encoding."""
     source = tmp_path / "urls.txt"
     source.write_bytes(
-        b"example.com/\xc3\xa9\r\n \t\r\nexample.com/\xff\rexample.org\rexample.net"
+        b"example.com/\xc3\xa9\r\n \t\r\nexample.com/\xff\rexample.org\r"
+        b"example.com/#\xff\rexample.net"
     )
-    monkeypatch.setattr(sys, "argv", ["url-normalize", "--humanize"])
+    monkeypatch.setattr(
+        sys, "argv", ["url-normalize", "--humanize", "--strip-fragment"]
+    )
     with source.open(encoding="ascii") as stream:
         monkeypatch.setattr(sys, "stdin", stream)
         with pytest.raises(SystemExit) as excinfo:
@@ -694,7 +697,20 @@ def test_cli_redirected_file_isolates_invalid_utf8(tmp_path, monkeypatch, capsys
         captured.out
         == "https://example.com/é\nhttps://example.org/\nhttps://example.net/\n"
     )
-    assert "Error normalizing URL on line 3" in captured.err
+    assert captured.err == (
+        "Error normalizing URL on line 3: Invalid UTF-8 input\n"
+        "Error normalizing URL on line 5: Invalid UTF-8 input\n"
+    )
+
+
+def test_cli_streams_carriage_return_separated_urls(tmp_path, monkeypatch):
+    """Yield the first URL before reading a whole file with bare CR separators."""
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"example.org\r" * 100_000)
+    with source.open(encoding="utf-8") as stream:
+        monkeypatch.setattr(sys, "stdin", stream)
+        assert next(_inputs(None)) == (1, "example.org\n")
+        assert stream.buffer.peek(1)
 
 
 def test_cli_version_long() -> None:
@@ -801,7 +817,7 @@ def test_cli_recovers_url_host_labels(option, invoke_cli):
 
 @pytest.mark.parametrize("option", [[], ["--humanize"]])
 @pytest.mark.parametrize(
-    "authority", ["[::", ":443/example.net/x", "exam\uff3bple.org"]
+    "authority", ["[::", ":443/example.net/x", "exam\uff3bple.org", "example.org ./"]
 )
 def test_cli_parser_error_omits_authority(option, authority):
     """Keep userinfo out of diagnostics on URL parsing failures."""
