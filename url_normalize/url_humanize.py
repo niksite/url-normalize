@@ -33,9 +33,14 @@ if TYPE_CHECKING:
 UNICODE_REPLACEMENT_CHARACTER = "\ufffd"
 # Browsers can send different requests for a bare % and %25.
 _DISPLAY_ESCAPES = f"%25|{RESERVED_ESCAPE_PATTERN}"
-_DISPLAY_ESCAPE_RE = re.compile(f"({_DISPLAY_ESCAPES})")
+_USERINFO_ESCAPE_RE = re.compile(f"({_DISPLAY_ESCAPES})")
+# Some URL parsers leave ^ and | literal in paths. With a file: base, /D|/
+# can also switch drives even when the displayed path round-trips here.
+_PATH_ESCAPES = f"{_DISPLAY_ESCAPES}|%5E|%7C"
+_PATH_ESCAPE_RE = re.compile(f"({_PATH_ESCAPES})")
+# Browsers can also send literal backticks and braces in queries.
 # Decode each key and value independently, even if a neighbor contains invalid UTF-8.
-_QUERY_BOUNDARY_RE = re.compile(f"([&=]|{_DISPLAY_ESCAPES})")
+_QUERY_BOUNDARY_RE = re.compile(f"([&=]|{_PATH_ESCAPES}|%60|%7B|%7D)")
 
 
 def _humanize_host(host: str) -> str:
@@ -62,7 +67,7 @@ def _safe_unquote(value: str) -> str:
     return decoded
 
 
-def _humanize_text(value: str, preserve: re.Pattern[str] = _DISPLAY_ESCAPE_RE) -> str:
+def _humanize_text(value: str, preserve: re.Pattern[str]) -> str:
     """Decode text between escapes that must stay intact in this component."""
     if "%" not in value:
         return value
@@ -74,7 +79,7 @@ def _humanize_text(value: str, preserve: re.Pattern[str] = _DISPLAY_ESCAPE_RE) -
 
 def _humanize_userinfo(value: str) -> str:
     """Keep characters that normalize to authority delimiters escaped."""
-    readable = _humanize_text(value)
+    readable = _humanize_text(value, _USERINFO_ESCAPE_RE)
     if not readable.isascii():
         data = readable.removesuffix("@").replace(":", "")
         folded = unicodedata.normalize("NFKC", data)
@@ -148,9 +153,10 @@ def url_humanize(  # noqa: PLR0913
     percent-encoded bytes. Bidirectional controls and Unicode line/paragraph
     separators remain escaped for display; literal host display controls raise
     UnicodeError (a ValueError subclass). Userinfo, paths and queries keep
-    escaped percent signs and reserved characters encoded. Spaces at
-    the end of the URL stay encoded. Fragments retain all ASCII escapes
-    to preserve embedded syntax.
+    escaped percent signs and reserved characters encoded. Paths and queries
+    also keep pipes and carets escaped, and queries keep backticks and braces
+    escaped. Spaces at the end of the URL stay encoded. Fragments retain all
+    ASCII escapes to preserve embedded syntax.
     Empty query and fragment delimiters are dropped unless keep_empty_components is
     enabled. Path slashes collapse by default;
     set collapse_slashes=False to preserve repeated slashes. The selected path
@@ -271,7 +277,7 @@ def _humanize_normalized(
     readable: _DisplayChanges = {
         "host": _humanize_host(parts.host),
         "userinfo": _humanize_userinfo(parts.userinfo),
-        "path": _humanize_text(parts.path),
+        "path": _humanize_text(parts.path, _PATH_ESCAPE_RE),
         "fragment": _humanize_text(parts.fragment, FRAGMENT_ASCII_ESCAPE_RE),
         "query": _humanize_text(parts.query, _QUERY_BOUNDARY_RE),
     }

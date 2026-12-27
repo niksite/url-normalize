@@ -58,6 +58,10 @@ reports errors and exits with status 1 after processing any remaining lines.
   `/résumé/a%2Fb/50%25`. Spaces at the end of a display URL stay encoded
   as `%20` so browsers keep the intended path or query. Normalized URLs
   are unchanged.
+- Keep pipes and carets escaped in displayed paths and queries, along with
+  backticks and braces in queries. Browsers can send these characters
+  literally in a query. In a path, decoding `/D%7C/` to `/D|/` can switch
+  drives when resolving a link against a `file:` URL.
 - Reject HTTP, HTTPS, FTP, FTPS, WS and WSS URLs with a missing or blank
   host. Previously, normalizing `https://:443/example.net/x` produced
   `https:///example.net/x`, which a browser could interpret as a request to

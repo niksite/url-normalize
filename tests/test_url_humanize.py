@@ -50,6 +50,12 @@ def normalization_spy():
             "https://example.com/%C3%A9%2F%FF%3F%C3%B1",
             "https://example.com/é%2F%FF%3Fñ",
         ),
+        # With a file:///C:/ base, a literal /D|/ would switch drives.
+        ("/D%7C/notes%23draft.txt", "/D%7C/notes%23draft.txt"),
+        ("/D%7C/%C3%A9", "/D%7C/é"),
+        ("/a%2Fb%5E%C3%A9%7Cc", "/a%2Fb%5Eé%7Cc"),
+        ("/?q=%2541%7Cc", "/?q=%2541%7Cc"),
+        ("/?%7B%C3%A9%7D=%5E%60%7C%C3%B1%20", "/?%7Bé%7D=%5E%60%7Cñ%20"),
         ("https://example.com/a%20", "https://example.com/a%20"),
         (
             "https://example.com/%C3%A9%20x%20%20",

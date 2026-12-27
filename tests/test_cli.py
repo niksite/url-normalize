@@ -224,6 +224,17 @@ def test_cli_preserves_path_and_query_escapes(humanize, invoke_cli):
     )
 
 
+def test_cli_humanize_preserves_escaped_pipes(invoke_cli):
+    """Keep path and query data intact in arguments and piped input."""
+    value = "/D%7c/r%C3%A9sum%C3%A9%23draft.txt?q=%2541%7cc"
+    expected = "/D%7C/résumé%23draft.txt?q=%2541%7Cc\n"
+    assert invoke_cli("-H", value) == expected
+    result = run_cli_subprocess("-H", stdin=value)
+    assert result.returncode == 0
+    assert result.stdout == expected
+    assert not result.stderr
+
+
 def test_cli_basic_normalization() -> None:
     """Test basic URL normalization via CLI."""
     url = "http://EXAMPLE.com/./path/../other/"

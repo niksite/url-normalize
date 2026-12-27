@@ -109,7 +109,8 @@ host or port in [`default_domain`][scheme] raises only when the URL uses it.
 
 `url_humanize()` and `try_humanize()` normalize the URL first, then decode
 text that normalizes back to the same result. In paths and queries, letters
-become readable while escaped separators and percent signs stay encoded.
+become readable while escaped separators, percent signs, pipes and carets
+stay encoded. Queries also keep backticks and braces escaped.
 
 ```python
 from url_normalize import url_humanize, url_normalize
